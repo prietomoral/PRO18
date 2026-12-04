@@ -121,7 +121,7 @@ export function AppLayout() {
       >
         Idea original y Diseño didáctico: <strong style={{ color: 'var(--text)' }}>Jorge Centeno Blanco</strong>{' '}
         | Desarrollo y Programación (asistida por IA Gemini):{' '}
-        <strong style={{ color: 'var(--text)' }}>Luis Prieto</strong> —{' '}
+        <strong style={{ color: 'var(--text)' }}>Luis Javier Prieto Moral</strong> —{' '}
         <span style={{ color: 'var(--accent)', fontWeight: 700 }}>
           Diciembre 2026
         </span>

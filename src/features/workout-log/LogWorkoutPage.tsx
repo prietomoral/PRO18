@@ -5,9 +5,12 @@ import { useVoiceInput } from './useVoiceInput'
 import { MUSCLE_NAMES } from '@/domain/exercises'
 import { computeWorkoutMetrics, parseWorkoutText } from '@/domain/workoutCalculator'
 import { calculateWorkoutXp, computeGamificationStats } from '@/domain/gamification'
+import { computeAchievements, detectNewPersonalRecords } from '@/domain/achievements'
 import type { MuscleIntensity, MuscleKey, ParsedExercise } from '@/domain/types'
 import { BodyHeatmapSvg } from '@/components/charts/BodyHeatmapSvg'
 import { AthleteXpCard } from '@/components/gamification/AthleteXpCard'
+import { AchievementsGrid } from '@/components/gamification/AchievementsGrid'
+import { launchCelebrationConfetti } from '@/components/gamification/confetti'
 
 const PRESET_WODS = [
   {
@@ -48,6 +51,7 @@ export function LogWorkoutPage() {
 
   const myWorkouts = workouts.filter((w) => w.userId === user?.id)
   const rpgStats = computeGamificationStats(myWorkouts)
+  const achievements = computeAchievements(myWorkouts, rpgStats.streakDays)
 
   const {
     isSupported,
@@ -68,7 +72,7 @@ export function LogWorkoutPage() {
 
   function showBanner(msg: string) {
     setToastMsg(msg)
-    setTimeout(() => setToastMsg(null), 5000)
+    setTimeout(() => setToastMsg(null), 6000)
   }
 
   async function persistWorkout(
@@ -83,6 +87,8 @@ export function LogWorkoutPage() {
     setSaving(true)
     try {
       const prevLevel = rpgStats.level
+      const prevUnlockedIds = new Set(achievements.filter((a) => a.unlocked).map((a) => a.id))
+
       const metrics = computeWorkoutMetrics({
         rawText: rawText.trim(),
         date: date || todayIso,
@@ -93,21 +99,34 @@ export function LogWorkoutPage() {
       })
 
       const saved = await addWorkout(user.id, profile?.fullName || 'Atleta', metrics)
+      const allMyUpdated = [saved, ...myWorkouts]
       const gainedXp = calculateWorkoutXp(saved)
-      const updatedStats = computeGamificationStats([saved, ...myWorkouts])
-      const levelUpText =
-        updatedStats.level > prevLevel
-          ? ` 🎉 ¡SUBISTE AL NIVEL ${updatedStats.level} (${updatedStats.rank.title})!`
-          : ''
+      const updatedStats = computeGamificationStats(allMyUpdated)
+      const updatedAchievements = computeAchievements(allMyUpdated, updatedStats.streakDays)
+
+      const newlyUnlocked = updatedAchievements.filter((a) => a.unlocked && !prevUnlockedIds.has(a.id))
+      const newPrs = detectNewPersonalRecords(saved, myWorkouts)
+      const leveledUp = updatedStats.level > prevLevel
+
+      if (leveledUp || newPrs.length > 0 || newlyUnlocked.length > 0) {
+        launchCelebrationConfetti()
+      }
+
+      const extras: string[] = []
+      if (leveledUp) extras.push(`🎉 ¡SUBISTE AL NIVEL ${updatedStats.level} (${updatedStats.rank.title})!`)
+      if (newPrs.length > 0) extras.push(`🏆 ${newPrs.join(' · ')}`)
+      if (newlyUnlocked.length > 0) {
+        extras.push(`🏅 Medalla: ${newlyUnlocked.map((b) => `${b.icon} ${b.title}`).join(', ')}`)
+      }
 
       setRawText('')
       setPendingExercises(null)
       setWeightsInput({})
       setRepsInput({})
       showBanner(
-        `✅ +${gainedXp} XP ganados · ${saved.kcal} kcal` +
+        `✅ +${gainedXp} XP · ${saved.kcal} kcal` +
           (saved.tonnage > 0 ? ` · ${saved.tonnage.toLocaleString('es-ES')} kg movidos` : '') +
-          levelUpText
+          (extras.length > 0 ? ` | ${extras.join(' · ')}` : '')
       )
     } catch (err) {
       showBanner(`⚠️ Error al guardar: ${err instanceof Error ? err.message : 'Revisa la tabla workouts en Supabase'}`)
@@ -540,6 +559,9 @@ export function LogWorkoutPage() {
           )}
         </div>
       </div>
+
+      {/* VITRINA DE INSIGNIAS Y MEDALLAS DESBLOQUEABLES */}
+      <AchievementsGrid achievements={achievements} />
     </div>
   )
 }
