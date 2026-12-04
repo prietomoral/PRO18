@@ -152,7 +152,7 @@ export function AuthPage() {
         | Desarrollo y Programación (asistida por IA Gemini):{' '}
         <strong style={{ color: 'var(--text)' }}>Luis Javier Prieto Moral</strong> —{' '}
         <span style={{ color: 'var(--accent)', fontWeight: 700 }}>
-          IESO Sierra la Mesta · Noviembre 2026
+          Diciembre 2026
         </span>
       </footer>
     </div>

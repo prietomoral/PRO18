@@ -4,8 +4,10 @@ import { useWorkoutStore } from './useWorkoutStore'
 import { useVoiceInput } from './useVoiceInput'
 import { MUSCLE_NAMES } from '@/domain/exercises'
 import { computeWorkoutMetrics, parseWorkoutText } from '@/domain/workoutCalculator'
+import { calculateWorkoutXp, computeGamificationStats } from '@/domain/gamification'
 import type { MuscleIntensity, MuscleKey, ParsedExercise } from '@/domain/types'
 import { BodyHeatmapSvg } from '@/components/charts/BodyHeatmapSvg'
+import { AthleteXpCard } from '@/components/gamification/AthleteXpCard'
 
 const PRESET_WODS = [
   {
@@ -34,7 +36,7 @@ function getIsoDaysAgo(days: number): string {
 
 export function LogWorkoutPage() {
   const { user, profile } = useAuthStore()
-  const { selectedWorkout, addWorkout, deleteWorkout } = useWorkoutStore()
+  const { workouts, selectedWorkout, addWorkout, deleteWorkout } = useWorkoutStore()
 
   const [date, setDate] = useState(getIsoDaysAgo(0))
   const [rawText, setRawText] = useState('')
@@ -43,6 +45,9 @@ export function LogWorkoutPage() {
   const [repsInput, setRepsInput] = useState<Record<string, string>>({})
   const [saving, setSaving] = useState(false)
   const [toastMsg, setToastMsg] = useState<string | null>(null)
+
+  const myWorkouts = workouts.filter((w) => w.userId === user?.id)
+  const rpgStats = computeGamificationStats(myWorkouts)
 
   const {
     isSupported,
@@ -63,7 +68,7 @@ export function LogWorkoutPage() {
 
   function showBanner(msg: string) {
     setToastMsg(msg)
-    setTimeout(() => setToastMsg(null), 4000)
+    setTimeout(() => setToastMsg(null), 5000)
   }
 
   async function persistWorkout(
@@ -77,6 +82,7 @@ export function LogWorkoutPage() {
     }
     setSaving(true)
     try {
+      const prevLevel = rpgStats.level
       const metrics = computeWorkoutMetrics({
         rawText: rawText.trim(),
         date: date || todayIso,
@@ -87,13 +93,21 @@ export function LogWorkoutPage() {
       })
 
       const saved = await addWorkout(user.id, profile?.fullName || 'Atleta', metrics)
+      const gainedXp = calculateWorkoutXp(saved)
+      const updatedStats = computeGamificationStats([saved, ...myWorkouts])
+      const levelUpText =
+        updatedStats.level > prevLevel
+          ? ` 🎉 ¡SUBISTE AL NIVEL ${updatedStats.level} (${updatedStats.rank.title})!`
+          : ''
+
       setRawText('')
       setPendingExercises(null)
       setWeightsInput({})
       setRepsInput({})
       showBanner(
-        `✅ Guardado en tu cuenta: ${saved.kcal} kcal` +
-          (saved.tonnage > 0 ? ` · ${saved.tonnage.toLocaleString('es-ES')} kg movidos` : '')
+        `✅ +${gainedXp} XP ganados · ${saved.kcal} kcal` +
+          (saved.tonnage > 0 ? ` · ${saved.tonnage.toLocaleString('es-ES')} kg movidos` : '') +
+          levelUpText
       )
     } catch (err) {
       showBanner(`⚠️ Error al guardar: ${err instanceof Error ? err.message : 'Revisa la tabla workouts en Supabase'}`)
@@ -180,6 +194,9 @@ export function LogWorkoutPage() {
           {toastMsg}
         </div>
       )}
+
+      {/* TARJETA RPG DE NIVEL, RANGO Y RACHA */}
+      <AthleteXpCard stats={rpgStats} />
 
       <div className="grid-2">
         {/* COLUMNA IZQUIERDA */}

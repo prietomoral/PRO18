@@ -3,6 +3,7 @@ import { NavLink, Outlet, Link } from 'react-router-dom'
 import { supabase } from '@/data/supabase'
 import { useAuthStore } from '@/features/auth/useAuthStore'
 import { useWorkoutStore } from '@/features/workout-log/useWorkoutStore'
+import { computeGamificationStats } from '@/domain/gamification'
 
 const NAV_ITEMS = [
   { to: '/registrar', icon: '⚡', label: 'Entrenar' },
@@ -31,6 +32,7 @@ export function AppLayout() {
   const totalKcal = myWorkouts.reduce((sum, w) => sum + w.kcal, 0)
   const totalBurgers = myWorkouts.reduce((sum, w) => sum + w.burgers, 0)
   const totalBeers = myWorkouts.reduce((sum, w) => sum + w.beers, 0)
+  const rpgStats = computeGamificationStats(myWorkouts)
 
   const avatarSrc =
     profile?.avatarUrl ||
@@ -48,6 +50,15 @@ export function AppLayout() {
           </div>
 
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <span
+              className="stat-pill"
+              style={{ borderColor: rpgStats.rank.color, color: '#fff' }}
+            >
+              {rpgStats.rank.icon} Nvl {rpgStats.level} · {rpgStats.rank.title}
+            </span>
+            {rpgStats.streakDays > 0 && (
+              <span className="stat-pill">🔥 {rpgStats.streakDays}d</span>
+            )}
             <span className="stat-pill">🔥 {totalKcal.toLocaleString('es-ES')} kcal</span>
             <span className="stat-pill">🍔 {totalBurgers.toFixed(1)}</span>
             <span className="stat-pill">🍺 {totalBeers.toFixed(1)}</span>
@@ -112,7 +123,7 @@ export function AppLayout() {
         | Desarrollo y Programación (asistida por IA Gemini):{' '}
         <strong style={{ color: 'var(--text)' }}>Luis Prieto</strong> —{' '}
         <span style={{ color: 'var(--accent)', fontWeight: 700 }}>
-          IESO Sierra la Mesta · Noviembre 2026
+          Diciembre 2026
         </span>
       </footer>
     </div>
