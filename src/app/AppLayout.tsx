@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
 import { NavLink, Outlet, Link } from 'react-router-dom'
+import { supabase } from '@/data/supabase'
 import { useAuthStore } from '@/features/auth/useAuthStore'
 import { useWorkoutStore } from '@/features/workout-log/useWorkoutStore'
 
@@ -21,6 +22,10 @@ export function AppLayout() {
       fetchWorkouts(user.id)
     }
   }, [user?.id, fetchWorkouts])
+
+  async function handleLogout() {
+    await supabase.auth.signOut()
+  }
 
   const myWorkouts = workouts.filter((w) => w.userId === user?.id)
   const totalKcal = myWorkouts.reduce((sum, w) => sum + w.kcal, 0)
@@ -48,10 +53,30 @@ export function AppLayout() {
             <span className="stat-pill">🍺 {totalBeers.toFixed(1)}</span>
           </div>
 
-          <Link to="/perfil" className="user-badge">
-            <img src={avatarSrc} alt={profile?.fullName || 'Atleta'} />
-            <span>{profile?.fullName?.split(' ')[0] || 'Atleta'}</span>
-          </Link>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <Link to="/perfil" className="user-badge">
+              <img src={avatarSrc} alt={profile?.fullName || 'Atleta'} />
+              <span>{profile?.fullName?.split(' ')[0] || 'Atleta'}</span>
+            </Link>
+
+            <button
+              type="button"
+              onClick={handleLogout}
+              title="Cerrar sesión"
+              style={{
+                background: 'rgba(239, 68, 68, 0.14)',
+                border: '1px solid rgba(239, 68, 68, 0.35)',
+                color: '#fca5a5',
+                padding: '7px 12px',
+                borderRadius: 99,
+                fontSize: '0.78rem',
+                fontWeight: 700,
+                cursor: 'pointer',
+              }}
+            >
+              🚪 Salir
+            </button>
+          </div>
         </div>
       </header>
 
@@ -71,6 +96,25 @@ export function AppLayout() {
       <main className="app-main">
         <Outlet />
       </main>
+
+      <footer
+        style={{
+          marginTop: 40,
+          padding: '18px 16px 28px',
+          borderTop: '1px solid var(--border)',
+          textAlign: 'center',
+          fontSize: '0.78rem',
+          color: 'var(--muted)',
+          lineHeight: 1.5,
+        }}
+      >
+        Idea original y Diseño didáctico: <strong style={{ color: 'var(--text)' }}>Jorge Centeno Blanco</strong>{' '}
+        | Desarrollo y Programación (asistida por IA Gemini):{' '}
+        <strong style={{ color: 'var(--text)' }}>Luis Prieto</strong> —{' '}
+        <span style={{ color: 'var(--accent)', fontWeight: 700 }}>
+          IESO Sierra la Mesta · Noviembre 2026
+        </span>
+      </footer>
     </div>
   )
 }

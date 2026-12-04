@@ -60,8 +60,8 @@ export function AuthPage() {
   }
 
   return (
-    <div className="auth-bg">
-      <div className="card" style={{ maxWidth: 420, width: '100%', padding: 32 }}>
+    <div className="auth-bg" style={{ flexDirection: 'column', gap: 24 }}>
+      <div className="card" style={{ maxWidth: 420, width: '100%', padding: 32, marginBottom: 0 }}>
         <div style={{ textAlign: 'center', marginBottom: 24 }}>
           <span className="brand-pill" style={{ marginBottom: 10, display: 'inline-block' }}>
             CROSS TRAINING & HYROX
@@ -137,6 +137,24 @@ export function AuthPage() {
           </form>
         )}
       </div>
+
+      <footer
+        style={{
+          padding: '14px 16px',
+          textAlign: 'center',
+          fontSize: '0.78rem',
+          color: 'var(--muted)',
+          lineHeight: 1.5,
+          maxWidth: 640,
+        }}
+      >
+        Idea original y Diseño didáctico: <strong style={{ color: 'var(--text)' }}>Jorge Centeno Blanco</strong>{' '}
+        | Desarrollo y Programación (asistida por IA Gemini):{' '}
+        <strong style={{ color: 'var(--text)' }}>Luis Javier Prieto Moral</strong> —{' '}
+        <span style={{ color: 'var(--accent)', fontWeight: 700 }}>
+          IESO Sierra la Mesta · Noviembre 2026
+        </span>
+      </footer>
     </div>
   )
 }

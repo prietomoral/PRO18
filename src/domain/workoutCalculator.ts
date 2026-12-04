@@ -282,3 +282,24 @@ export function computeWorkoutMetrics({
     muscles,
   }
 }
+
+export function extractWeightKg(text: string, exerciseKeys: string[]): number | undefined {
+  const lower = text.toLowerCase()
+  for (const key of exerciseKeys) {
+    const idx = lower.indexOf(key)
+    if (idx !== -1) {
+      // Busca "60 kg", "60kg", "60 kilos", "22,5 kilos" cerca del ejercicio
+      const snippet = lower.slice(Math.max(0, idx - 12), idx + key.length + 26)
+      const weightMatch = snippet.match(
+        /(?:con|a|de)?\s*(\d+(?:[.,]\d+)?)\s*(?:kg|kilos?|kilogramos?)\b/
+      )
+      if (weightMatch) {
+        const val = parseFloat(weightMatch[1].replace(',', '.'))
+        if (!Number.isNaN(val) && val > 0 && val <= 500) {
+          return val
+        }
+      }
+    }
+  }
+  return undefined
+}

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useAuthStore } from '@/features/auth/useAuthStore'
 import { useWorkoutStore } from './useWorkoutStore'
+import { useVoiceInput } from './useVoiceInput'
 import { MUSCLE_NAMES } from '@/domain/exercises'
 import { computeWorkoutMetrics, parseWorkoutText } from '@/domain/workoutCalculator'
 import type { MuscleIntensity, MuscleKey, ParsedExercise } from '@/domain/types'
@@ -17,7 +18,7 @@ const PRESET_WODS = [
   },
   {
     label: '+ WOD Metcon',
-    text: "AMRAP 18': 5 Power Clean, 10 Dumbbell Snatch, 15 Wall Balls, 200m Run",
+    text: "AMRAP 18': 5 Power Clean con 60 kg, 10 Dumbbell Snatch con 20 kg, 15 Wall Balls con 9 kg, 200m Run",
   },
   {
     label: '+ Simulacro Hyrox',
@@ -42,6 +43,20 @@ export function LogWorkoutPage() {
   const [repsInput, setRepsInput] = useState<Record<string, string>>({})
   const [saving, setSaving] = useState(false)
   const [toastMsg, setToastMsg] = useState<string | null>(null)
+
+  const {
+    isSupported,
+    isListening,
+    interimText,
+    voiceError,
+    toggleListening,
+    stopListening,
+  } = useVoiceInput((spokenChunk) => {
+    setRawText((prev) => {
+      const base = prev.trim()
+      return base ? `${base} ${spokenChunk}` : spokenChunk
+    })
+  })
 
   const todayIso = getIsoDaysAgo(0)
   const yesterdayIso = getIsoDaysAgo(1)
@@ -88,9 +103,11 @@ export function LogWorkoutPage() {
   }
 
   function handleAnalyze() {
+    if (isListening) stopListening()
+
     const trimmed = rawText.trim()
     if (!trimmed) {
-      showBanner('⚠️ Escribe primero el entrenamiento de hoy.')
+      showBanner('⚠️ Escribe o dicta primero el entrenamiento de hoy.')
       return
     }
 
@@ -101,7 +118,7 @@ export function LogWorkoutPage() {
       const initialWeights: Record<string, string> = {}
       const initialReps: Record<string, string> = {}
       weighted.forEach((ex) => {
-        initialWeights[ex.name] = ''
+        initialWeights[ex.name] = ex.detectedWeightKg ? String(ex.detectedWeightKg) : ''
         initialReps[ex.name] = String(ex.estReps)
       })
       setWeightsInput(initialWeights)
@@ -169,7 +186,7 @@ export function LogWorkoutPage() {
         <div className="card">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
             <h2>🏋️ Nuevo Entrenamiento</h2>
-            <span className="brand-pill">MOTOR PRO 18</span>
+            <span className="brand-pill">VOZ + TEXTO</span>
           </div>
 
           <label>Fecha de la sesión</label>
@@ -223,10 +240,82 @@ export function LogWorkoutPage() {
             ))}
           </div>
 
-          <label>Describe qué has entrenado hoy</label>
+          {/* CABECERA DEL TEXTAREA CON BOTÓN DE VOZ SIEMPRE VISIBLE */}
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6, gap: 8 }}>
+            <label style={{ marginBottom: 0 }}>Describe o dicta qué has entrenado</label>
+            <button
+              type="button"
+              onClick={toggleListening}
+              style={{
+                background: isListening ? '#ef4444' : 'rgba(249,115,22,0.16)',
+                border: `1px solid ${isListening ? '#f87171' : 'var(--accent)'}`,
+                color: isListening ? '#fff' : 'var(--accent)',
+                padding: '6px 12px',
+                borderRadius: 99,
+                fontSize: '0.8rem',
+                fontWeight: 800,
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+              }}
+            >
+              {isListening ? '⏹️ Detener voz' : '🎙️ Dictar entreno'}
+            </button>
+          </div>
+
+          {!isSupported && (
+            <div
+              style={{
+                background: 'rgba(59,130,246,0.1)',
+                border: '1px solid rgba(59,130,246,0.3)',
+                color: '#93c5fd',
+                padding: '8px 12px',
+                borderRadius: 10,
+                fontSize: '0.78rem',
+                marginBottom: 8,
+              }}
+            >
+              💡 En este navegador de escritorio puedes usar el dictado del teclado (<kbd>Win + H</kbd> en Windows o <kbd>Fn</kbd> x2 en Mac) directamente dentro del cuadro de texto, o abrir la web en Chrome/Safari móvil para usar el botón 🎙️.
+            </div>
+          )}
+
+          {isListening && (
+            <div
+              style={{
+                background: 'rgba(239,68,68,0.12)',
+                border: '1px solid rgba(239,68,68,0.4)',
+                color: '#fca5a5',
+                padding: '8px 12px',
+                borderRadius: 10,
+                fontSize: '0.82rem',
+                marginBottom: 8,
+                fontWeight: 600,
+              }}
+            >
+              🔴 Escuchando en español... {interimText ? `"${interimText}"` : 'Habla ahora (ej: "Hoy hice 5 km a 5:30 el km" o "4x10 dominadas")'}
+            </div>
+          )}
+
+          {voiceError && (
+            <div
+              style={{
+                background: 'rgba(234,179,8,0.12)',
+                border: '1px solid rgba(234,179,8,0.35)',
+                color: '#fde047',
+                padding: '8px 12px',
+                borderRadius: 10,
+                fontSize: '0.8rem',
+                marginBottom: 8,
+              }}
+            >
+              ⚠️ {voiceError}
+            </div>
+          )}
+
           <textarea
             rows={4}
-            placeholder="Ej: Hoy hice 5km con una media de 6 minutos el km... o 4x10 dominadas, 4x15 fondos en paralelas..."
+            placeholder="Pulsa '🎙️ Dictar entreno' al acabar de entrenar o escríbelo aquí..."
             value={rawText}
             onChange={(e) => setRawText(e.target.value)}
           />
@@ -267,6 +356,7 @@ export function LogWorkoutPage() {
                     <strong style={{ fontSize: '0.92rem' }}>{ex.name}</strong>
                     <div style={{ fontSize: '0.75rem', color: 'var(--muted)' }}>
                       ~<strong>{repsInput[ex.name] || ex.estReps} reps</strong> estimadas
+                      {ex.detectedWeightKg ? ` · Detectado: ${ex.detectedWeightKg} kg` : ''}
                     </div>
                   </div>
                   <input
@@ -302,7 +392,7 @@ export function LogWorkoutPage() {
 
           {!selectedWorkout ? (
             <div style={{ color: 'var(--muted)', padding: '36px 12px', textAlign: 'center', fontSize: '0.9rem' }}>
-              Registra tu carrera, sesión de calistenia o WOD para calcular calorías según tu perfil ({profile?.weightKg ?? 75} kg), equivalencias y ver el mapa de calor muscular.
+              Dicta o escribe tu carrera, sesión de calistenia o WOD para calcular calorías según tu perfil ({profile?.weightKg ?? 75} kg), equivalencias y ver el mapa de calor muscular.
             </div>
           ) : (
             <div>
