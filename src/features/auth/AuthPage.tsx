@@ -1,15 +1,21 @@
 import { useState } from 'react'
+import { Navigate, useNavigate } from 'react-router-dom'
 import { supabase } from '@/data/supabase'
 import { useAuthStore } from './useAuthStore'
 
 export function AuthPage() {
-  const { sendPasswordReset } = useAuthStore()
+  const navigate = useNavigate()
+  const { user, isRecoveryMode, sendPasswordReset } = useAuthStore()
   const [mode, setMode] = useState<'login' | 'register' | 'forgot'>('login')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [fullName, setFullName] = useState('')
   const [loading, setLoading] = useState(false)
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null)
+
+  if (user && !isRecoveryMode) {
+    return <Navigate to="/" replace />
+  }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
@@ -29,6 +35,7 @@ export function AuthPage() {
           password,
         })
         if (error) throw error
+        navigate('/', { replace: true })
       } else {
         const { error } = await supabase.auth.signUp({
           email: email.trim(),
