@@ -462,3 +462,67 @@ button {
     radial-gradient(circle at 80% 90%, rgba(59, 130, 246, 0.1) 0%, transparent 50%),
     var(--bg);
 }
+
+/* =========================================================
+   CABECERA RESPONSIVE PARA MÓVIL (< 768px)
+   ========================================================= */
+@media (max-width: 767px) {
+  .app-header {
+    padding: 10px 12px;
+  }
+
+  .app-header-inner {
+    flex-wrap: wrap;
+    gap: 10px 8px;
+  }
+
+  /* 1. Logo PRO 18 arriba a la izquierda */
+  .app-header-inner > *:first-child {
+    order: 1;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .brand-logo {
+    font-size: 1.2rem;
+    gap: 6px;
+  }
+
+  /* Ocultar etiqueta HYROX & WOD en móvil para dejar espacio */
+  .brand-pill {
+    display: none;
+  }
+
+  /* 2. Perfil y botón Salir arriba a la derecha sin cortarse */
+  .app-header-inner > *:last-child {
+    order: 2;
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .user-badge {
+    padding: 4px 10px 4px 5px;
+    font-size: 0.78rem;
+  }
+
+  /* 3. Métricas (Nvl, racha, kcal, burger, cerveza) en la fila inferior */
+  .app-header-inner > *:nth-child(2) {
+    order: 3;
+    width: 100%;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 6px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border-light);
+  }
+
+  .stat-pill {
+    font-size: 0.74rem;
+    padding: 4px 9px;
+    white-space: nowrap;
+  }
+}
