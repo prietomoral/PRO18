@@ -1,160 +1,190 @@
-import { useState, type FormEvent } from 'react'
-import { Navigate } from 'react-router-dom'
+import { useState } from 'react'
 import { supabase } from '@/data/supabase'
 import { useAuthStore } from './useAuthStore'
 
 export function AuthPage() {
-  const { user, loading } = useAuthStore()
-  const [mode, setMode] = useState<'login' | 'register'>('login')
+  const { sendPasswordReset } = useAuthStore()
+  const [mode, setMode] = useState<'login' | 'register' | 'forgot'>('login')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
-  const [submitting, setSubmitting] = useState(false)
-  const [errorMsg, setErrorMsg] = useState<string | null>(null)
-  const [verificationSent, setVerificationSent] = useState(false)
+  const [fullName, setFullName] = useState('')
+  const [loading, setLoading] = useState(false)
+  const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null)
 
-  if (loading) {
-    return <div style={{ padding: 40, textAlign: 'center', color: 'var(--muted)' }}>Cargando sesión...</div>
-  }
-
-  if (user) {
-    return <Navigate to="/registrar" replace />
-  }
-
-  async function handleSubmit(e: FormEvent) {
+  async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
-    setErrorMsg(null)
-    setSubmitting(true)
+    setFeedback(null)
+    setLoading(true)
 
     try {
-      if (mode === 'register') {
-        const { data, error } = await supabase.auth.signUp({
-          email,
+      if (mode === 'forgot') {
+        await sendPasswordReset(email)
+        setFeedback({
+          type: 'ok',
+          text: '📧 Te hemos enviado un enlace a tu correo para restablecer la contraseña. Revisa también la carpeta de Spam.',
+        })
+      } else if (mode === 'login') {
+        const { error } = await supabase.auth.signInWithPassword({
+          email: email.trim(),
+          password,
+        })
+        if (error) throw error
+      } else {
+        const { error } = await supabase.auth.signUp({
+          email: email.trim(),
           password,
           options: {
-            emailRedirectTo: `${window.location.origin}/onboarding`,
+            data: { full_name: fullName.trim() || 'Atleta' },
           },
         })
         if (error) throw error
-        if (!data.session) {
-          setVerificationSent(true)
-        }
-      } else {
-        const { error } = await supabase.auth.signInWithPassword({ email, password })
-        if (error) throw error
+        setFeedback({
+          type: 'ok',
+          text: '✅ Cuenta creada correctamente. Ya puedes iniciar sesión (o revisa tu correo si requiere confirmación).',
+        })
+        setMode('login')
       }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Error de autenticación')
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Error de autenticación',
+      })
     } finally {
-      setSubmitting(false)
+      setLoading(false)
     }
   }
 
-  async function handleResendVerification() {
-    setErrorMsg(null)
-    const { error } = await supabase.auth.resend({
-      type: 'signup',
-      email,
-      options: { emailRedirectTo: `${window.location.origin}/onboarding` },
-    })
-    if (error) setErrorMsg(error.message)
-  }
-
   return (
-    <div className="auth-bg" style={{ flexDirection: 'column', gap: 24 }}>
-      <div className="card" style={{ maxWidth: 420, width: '100%', padding: 32, marginBottom: 0 }}>
-        <div style={{ textAlign: 'center', marginBottom: 24 }}>
-          <span className="brand-pill" style={{ marginBottom: 10, display: 'inline-block' }}>
-            CROSS TRAINING & HYROX
-          </span>
-          <h1 style={{ fontSize: '2.3rem', fontWeight: 900, margin: '6px 0', letterSpacing: '-0.03em' }}>
-            PRO <span style={{ color: 'var(--accent)' }}>18</span>
-          </h1>
-          <p style={{ color: 'var(--muted)', fontSize: '0.9rem' }}>
-            {mode === 'login' ? 'Accede con tu cuenta de atleta' : 'Crea tu cuenta y verifica tu correo'}
+    <div style={{ maxWidth: 420, margin: '48px auto', padding: '0 16px' }}>
+      <div className="card">
+        <div style={{ textAlign: 'center', marginBottom: 20 }}>
+          <div className="brand-logo" style={{ fontSize: '1.8rem' }}>
+            PRO <span>18</span>
+          </div>
+          <p style={{ color: 'var(--muted)', fontSize: '0.85rem', marginTop: 4 }}>
+            {mode === 'login' && 'Inicia sesión para registrar tus entrenamientos'}
+            {mode === 'register' && 'Crea tu perfil de atleta'}
+            {mode === 'forgot' && 'Recupera el acceso a tu cuenta'}
           </p>
         </div>
 
-        {verificationSent ? (
-          <div style={{ textAlign: 'center' }}>
-            <div style={{ padding: 16, borderRadius: 12, background: 'rgba(34,197,94,0.12)', border: '1px solid rgba(34,197,94,0.35)', color: '#86efac', marginBottom: 16 }}>
-              📩 Te hemos enviado un enlace de verificación a <strong>{email}</strong>. Ábrelo para activar tu cuenta y completar tu perfil.
-            </div>
-            <button type="button" className="btn-secondary" onClick={handleResendVerification} style={{ width: '100%', marginBottom: 10 }}>
-              Reenviar correo de verificación
-            </button>
-            <button type="button" className="btn-primary" onClick={() => { setVerificationSent(false); setMode('login') }} style={{ width: '100%', justifyContent: 'center' }}>
-              Volver a Iniciar Sesión
-            </button>
+        {feedback && (
+          <div
+            style={{
+              marginBottom: 14,
+              padding: '10px 12px',
+              borderRadius: 10,
+              fontSize: '0.84rem',
+              fontWeight: 600,
+              background: feedback.type === 'ok' ? 'rgba(34,197,94,0.14)' : 'rgba(239,68,68,0.14)',
+              border: `1px solid ${feedback.type === 'ok' ? 'rgba(34,197,94,0.4)' : 'rgba(239,68,68,0.4)'}`,
+              color: feedback.type === 'ok' ? '#86efac' : '#fca5a5',
+            }}
+          >
+            {feedback.text}
           </div>
-        ) : (
-          <form onSubmit={handleSubmit}>
-            <label>Correo electrónico</label>
-            <input
-              type="email"
-              required
-              placeholder="atleta@ejemplo.com"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-            />
-
-            <label>Contraseña (mínimo 6 caracteres)</label>
-            <input
-              type="password"
-              required
-              minLength={6}
-              placeholder="••••••••"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-            />
-
-            {errorMsg && (
-              <div style={{ color: '#f87171', fontSize: '0.85rem', marginBottom: 12, background: 'rgba(239,68,68,0.12)', padding: 10, borderRadius: 8 }}>
-                ⚠️ {errorMsg}
-              </div>
-            )}
-
-            <button type="submit" className="btn-primary" disabled={submitting} style={{ width: '100%', justifyContent: 'center' }}>
-              {submitting ? 'Procesando...' : mode === 'login' ? 'Entrar en PRO 18' : 'Registrarme'}
-            </button>
-
-            <div style={{ marginTop: 18, textAlign: 'center', fontSize: '0.85rem', color: 'var(--muted)' }}>
-              {mode === 'login' ? (
-                <>
-                  ¿Aún no tienes cuenta?{' '}
-                  <button type="button" onClick={() => setMode('register')} style={{ background: 'none', border: 'none', color: 'var(--accent)', fontWeight: 700, cursor: 'pointer' }}>
-                    Regístrate aquí
-                  </button>
-                </>
-              ) : (
-                <>
-                  ¿Ya tienes cuenta?{' '}
-                  <button type="button" onClick={() => setMode('login')} style={{ background: 'none', border: 'none', color: 'var(--accent)', fontWeight: 700, cursor: 'pointer' }}>
-                    Inicia sesión
-                  </button>
-                </>
-              )}
-            </div>
-          </form>
         )}
-      </div>
 
-      <footer
-        style={{
-          padding: '14px 16px',
-          textAlign: 'center',
-          fontSize: '0.78rem',
-          color: 'var(--muted)',
-          lineHeight: 1.5,
-          maxWidth: 640,
-        }}
-      >
-        Idea original y Diseño didáctico: <strong style={{ color: 'var(--text)' }}>Jorge Centeno Blanco</strong>{' '}
-        | Desarrollo y Programación (asistida por IA Gemini):{' '}
-        <strong style={{ color: 'var(--text)' }}>Luis Javier Prieto Moral</strong> —{' '}
-        <span style={{ color: 'var(--accent)', fontWeight: 700 }}>
-          Diciembre 2026
-        </span>
-      </footer>
+        <form onSubmit={handleSubmit}>
+          {mode === 'register' && (
+            <>
+              <label>Nombre y apellidos</label>
+              <input
+                type="text"
+                required
+                placeholder="Ej: Laura Gómez"
+                value={fullName}
+                onChange={(e) => setFullName(e.target.value)}
+              />
+            </>
+          )}
+
+          <label>Correo electrónico</label>
+          <input
+            type="email"
+            required
+            placeholder="tu.correo@ejemplo.com"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+          />
+
+          {mode !== 'forgot' && (
+            <>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <label>Contraseña</label>
+                {mode === 'login' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFeedback(null)
+                      setMode('forgot')
+                    }}
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      color: 'var(--accent)',
+                      fontSize: '0.78rem',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      padding: 0,
+                      marginBottom: 6,
+                    }}
+                  >
+                    ¿Olvidaste tu contraseña?
+                  </button>
+                )}
+              </div>
+              <input
+                type="password"
+                required
+                minLength={6}
+                placeholder="Mínimo 6 caracteres"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+              />
+            </>
+          )}
+
+          <button type="submit" className="btn-primary" disabled={loading} style={{ width: '100%', marginTop: 6 }}>
+            {loading
+              ? 'Procesando...'
+              : mode === 'login'
+                ? '⚡ Entrar'
+                : mode === 'register'
+                  ? '🚀 Crear cuenta'
+                  : '📧 Enviar enlace de recuperación'}
+          </button>
+        </form>
+
+        <div style={{ marginTop: 18, textAlign: 'center', fontSize: '0.84rem', color: 'var(--muted)' }}>
+          {mode === 'login' ? (
+            <>
+              ¿No tienes cuenta?{' '}
+              <button
+                type="button"
+                onClick={() => {
+                  setFeedback(null)
+                  setMode('register')
+                }}
+                style={{ background: 'none', border: 'none', color: 'var(--accent)', fontWeight: 700, cursor: 'pointer' }}
+              >
+                Regístrate aquí
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setFeedback(null)
+                setMode('login')
+              }}
+              style={{ background: 'none', border: 'none', color: 'var(--accent)', fontWeight: 700, cursor: 'pointer' }}
+            >
+              ← Volver a iniciar sesión
+            </button>
+          )}
+        </div>
+      </div>
     </div>
   )
 }

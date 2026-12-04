@@ -8,9 +8,13 @@ interface AuthState {
   user: User | null
   profile: UserProfile | null
   loading: boolean
+  isRecoveryMode: boolean
+  setRecoveryMode: (val: boolean) => void
   initialize: () => Promise<void>
   fetchProfile: (userId: string) => Promise<UserProfile | null>
   saveProfile: (data: Omit<UserProfile, 'id' | 'email' | 'onboardingCompleted'>) => Promise<void>
+  sendPasswordReset: (email: string) => Promise<void>
+  updatePassword: (newPassword: string) => Promise<void>
   signOut: () => Promise<void>
 }
 
@@ -19,6 +23,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   user: null,
   profile: null,
   loading: true,
+  isRecoveryMode: false,
+
+  setRecoveryMode: (val) => set({ isRecoveryMode: val }),
 
   initialize: async () => {
     const { data: { session } } = await supabase.auth.getSession()
@@ -29,12 +36,15 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     }
     set({ loading: false })
 
-    supabase.auth.onAuthStateChange(async (_event, newSession) => {
+    supabase.auth.onAuthStateChange(async (event, newSession) => {
+      if (event === 'PASSWORD_RECOVERY') {
+        set({ isRecoveryMode: true })
+      }
       set({ session: newSession, user: newSession?.user ?? null })
       if (newSession?.user) {
         await get().fetchProfile(newSession.user.id)
       } else {
-        set({ profile: null })
+        set({ profile: null, isRecoveryMode: false })
       }
       set({ loading: false })
     })
@@ -94,8 +104,24 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     await get().fetchProfile(user.id)
   },
 
+  sendPasswordReset: async (email: string) => {
+    const redirectTo = `${window.location.origin}/perfil`
+    const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+      redirectTo,
+    })
+    if (error) throw error
+  },
+
+  updatePassword: async (newPassword: string) => {
+    const { error } = await supabase.auth.updateUser({
+      password: newPassword,
+    })
+    if (error) throw error
+    set({ isRecoveryMode: false })
+  },
+
   signOut: async () => {
     await supabase.auth.signOut()
-    set({ session: null, user: null, profile: null })
+    set({ session: null, user: null, profile: null, isRecoveryMode: false })
   },
 }))
