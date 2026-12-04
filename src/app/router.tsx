@@ -4,6 +4,11 @@ import { AuthPage } from '@/features/auth/AuthPage'
 import { ProtectedRoute } from '@/features/auth/ProtectedRoute'
 import { OnboardingPage } from '@/features/profile/OnboardingPage'
 import { ProfilePage } from '@/features/profile/ProfilePage'
+import { LogWorkoutPage } from '@/features/workout-log/LogWorkoutPage'
+import { HistoryPage } from '@/features/history/HistoryPage'
+import { AnalyticsPage } from '@/features/analytics/AnalyticsPage'
+import { ChallengesPage } from '@/features/challenges/ChallengesPage'
+import { FriendsPage } from '@/features/friends/FriendsPage'
 
 export const router = createBrowserRouter([
   { path: '/login', element: <AuthPage /> },
@@ -16,11 +21,11 @@ export const router = createBrowserRouter([
         element: <AppLayout />,
         children: [
           { index: true, element: <Navigate to="/registrar" replace /> },
-          { path: 'registrar', element: <div>Registrar Entreno</div> },
-          { path: 'historial', element: <div>Historial y PRs</div> },
-          { path: 'analiticas', element: <div>Analíticas</div> },
-          { path: 'retos', element: <div>Retos</div> },
-          { path: 'companeros', element: <div>Compañeros</div> },
+          { path: 'registrar', element: <LogWorkoutPage /> },
+          { path: 'historial', element: <HistoryPage /> },
+          { path: 'analiticas', element: <AnalyticsPage /> },
+          { path: 'retos', element: <ChallengesPage /> },
+          { path: 'companeros', element: <FriendsPage /> },
           { path: 'perfil', element: <ProfilePage /> },
         ],
       },

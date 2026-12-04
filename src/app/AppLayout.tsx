@@ -1,5 +1,7 @@
+import { useEffect } from 'react'
 import { NavLink, Outlet, Link } from 'react-router-dom'
 import { useAuthStore } from '@/features/auth/useAuthStore'
+import { useWorkoutStore } from '@/features/workout-log/useWorkoutStore'
 
 const NAV_ITEMS = [
   { to: '/registrar', icon: '⚡', label: 'Entrenar' },
@@ -11,7 +13,19 @@ const NAV_ITEMS = [
 ]
 
 export function AppLayout() {
-  const profile = useAuthStore((s) => s.profile)
+  const { user, profile } = useAuthStore()
+  const { workouts, fetchWorkouts } = useWorkoutStore()
+
+  useEffect(() => {
+    if (user?.id) {
+      fetchWorkouts(user.id)
+    }
+  }, [user?.id, fetchWorkouts])
+
+  const myWorkouts = workouts.filter((w) => w.userId === user?.id)
+  const totalKcal = myWorkouts.reduce((sum, w) => sum + w.kcal, 0)
+  const totalBurgers = myWorkouts.reduce((sum, w) => sum + w.burgers, 0)
+  const totalBeers = myWorkouts.reduce((sum, w) => sum + w.beers, 0)
 
   const avatarSrc =
     profile?.avatarUrl ||
@@ -26,6 +40,12 @@ export function AppLayout() {
               PRO <span>18</span>
             </Link>
             <span className="brand-pill">HYROX & WOD</span>
+          </div>
+
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <span className="stat-pill">🔥 {totalKcal.toLocaleString('es-ES')} kcal</span>
+            <span className="stat-pill">🍔 {totalBurgers.toFixed(1)}</span>
+            <span className="stat-pill">🍺 {totalBeers.toFixed(1)}</span>
           </div>
 
           <Link to="/perfil" className="user-badge">

@@ -2,6 +2,8 @@ export type BiologicalSex = 'male' | 'female' | 'other'
 export type ExperienceLevel = 'beginner' | 'intermediate' | 'rx'
 export type Modality = 'M' | 'W' | 'G'
 
+export type ModalityBreakdown = Record<Modality, number>
+
 export type MuscleKey =
   | 'chest'
   | 'shoulders'
@@ -42,6 +44,7 @@ export interface ExerciseDefinition {
 
 export interface ParsedExercise extends ExerciseDefinition {
   estReps: number
+  detectedWeightKg?: number
 }
 
 export interface WorkoutSession {
@@ -53,7 +56,7 @@ export interface WorkoutSession {
   weights: Record<string, number>
   repsMap: Record<string, number>
   tonnage: number
-  modalities: Record<Modality, number>
+  modalities: ModalityBreakdown
   kcal: number
   burgers: number
   beers: number
