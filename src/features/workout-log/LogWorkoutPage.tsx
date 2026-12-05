@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { supabase } from '@/data/supabase'
 import { useAuthStore } from '@/features/auth/useAuthStore'
 import { useWorkoutStore } from './useWorkoutStore'
 import { useVoiceInput } from './useVoiceInput'
@@ -6,7 +7,7 @@ import { MUSCLE_NAMES } from '@/domain/exercises'
 import { computeWorkoutMetrics, parseWorkoutText } from '@/domain/workoutCalculator'
 import { calculateWorkoutXp, computeGamificationStats } from '@/domain/gamification'
 import { computeAchievements, detectNewPersonalRecords } from '@/domain/achievements'
-import type { MuscleIntensity, MuscleKey, ParsedExercise } from '@/domain/types'
+import type { MuscleIntensity, MuscleKey } from '@/domain/types'
 import { BodyHeatmapSvg } from '@/components/charts/BodyHeatmapSvg'
 import { AthleteXpCard } from '@/components/gamification/AthleteXpCard'
 import { AchievementsGrid } from '@/components/gamification/AchievementsGrid'
@@ -43,9 +44,6 @@ export function LogWorkoutPage() {
 
   const [date, setDate] = useState(getIsoDaysAgo(0))
   const [rawText, setRawText] = useState('')
-  const [pendingExercises, setPendingExercises] = useState<ParsedExercise[] | null>(null)
-  const [weightsInput, setWeightsInput] = useState<Record<string, string>>({})
-  const [repsInput, setRepsInput] = useState<Record<string, string>>({})
   const [saving, setSaving] = useState(false)
   const [toastMsg, setToastMsg] = useState<string | null>(null)
 
@@ -75,28 +73,58 @@ export function LogWorkoutPage() {
     setTimeout(() => setToastMsg(null), 6000)
   }
 
-  async function persistWorkout(
-    exercises: ParsedExercise[],
-    weights: Record<string, number>,
-    repsMap: Record<string, number>
-  ) {
+  async function handleAnalyzeAndSave() {
+    if (isListening) stopListening()
+
+    const trimmed = rawText.trim()
+    if (!trimmed) {
+      showBanner('⚠️ Escribe o dicta primero el entrenamiento de hoy.')
+      return
+    }
     if (!user) {
       showBanner('⚠️ No se detectó sesión de usuario activa.')
       return
     }
+
     setSaving(true)
     try {
       const prevLevel = rpgStats.level
       const prevUnlockedIds = new Set(achievements.filter((a) => a.unlocked).map((a) => a.id))
 
-      const metrics = computeWorkoutMetrics({
-        rawText: rawText.trim(),
-        date: date || todayIso,
-        exercises,
-        weights,
-        repsMap,
-        profile,
+      // 1. Llamada a la Edge Function analyze-workout en Supabase (Gemini)
+      let metrics
+      const { data: aiData, error: aiError } = await supabase.functions.invoke('analyze-workout', {
+        body: {
+          rawText: trimmed,
+          weightKg: profile?.weightKg ?? 75,
+        },
       })
+
+   if (!aiError && aiData && !aiData.error) {
+        metrics = {
+          rawText: trimmed,
+          date: date || todayIso,
+          kcal: aiData.kcal,
+          tonnage: aiData.tonnage,
+          burgers: aiData.burgers,
+          beers: aiData.beers,
+          muscles: aiData.muscles,
+          weights: {},
+          repsMap: {},
+          modalities: { G: 0, M: 0, W: 0 },
+        }
+      } else {
+        // Respaldo local automático si falla la red o la API
+        const matched = parseWorkoutText(trimmed)
+        metrics = computeWorkoutMetrics({
+          rawText: trimmed,
+          date: date || todayIso,
+          exercises: matched,
+          weights: {},
+          repsMap: {},
+          profile,
+        })
+      }
 
       const saved = await addWorkout(user.id, profile?.fullName || 'Atleta', metrics)
       const allMyUpdated = [saved, ...myWorkouts]
@@ -120,63 +148,16 @@ export function LogWorkoutPage() {
       }
 
       setRawText('')
-      setPendingExercises(null)
-      setWeightsInput({})
-      setRepsInput({})
       showBanner(
         `✅ +${gainedXp} XP · ${saved.kcal} kcal` +
           (saved.tonnage > 0 ? ` · ${saved.tonnage.toLocaleString('es-ES')} kg movidos` : '') +
           (extras.length > 0 ? ` | ${extras.join(' · ')}` : '')
       )
     } catch (err) {
-      showBanner(`⚠️ Error al guardar: ${err instanceof Error ? err.message : 'Revisa la tabla workouts en Supabase'}`)
+      showBanner(`⚠️ Error al guardar: ${err instanceof Error ? err.message : 'Revisa la conexión con Supabase'}`)
     } finally {
       setSaving(false)
     }
-  }
-
-  function handleAnalyze() {
-    if (isListening) stopListening()
-
-    const trimmed = rawText.trim()
-    if (!trimmed) {
-      showBanner('⚠️ Escribe o dicta primero el entrenamiento de hoy.')
-      return
-    }
-
-    const matched = parseWorkoutText(trimmed)
-    const weighted = matched.filter((ex) => ex.weighted)
-
-    if (weighted.length > 0) {
-      const initialWeights: Record<string, string> = {}
-      const initialReps: Record<string, string> = {}
-      weighted.forEach((ex) => {
-        initialWeights[ex.name] = ex.detectedWeightKg ? String(ex.detectedWeightKg) : ''
-        initialReps[ex.name] = String(ex.estReps)
-      })
-      setWeightsInput(initialWeights)
-      setRepsInput(initialReps)
-      setPendingExercises(matched)
-    } else {
-      persistWorkout(matched, {}, {})
-    }
-  }
-
-  function handleConfirmSave() {
-    if (!pendingExercises) return
-    const weights: Record<string, number> = {}
-    const repsMap: Record<string, number> = {}
-
-    pendingExercises.forEach((ex) => {
-      const wVal = parseFloat(weightsInput[ex.name] ?? '')
-      const rVal = parseInt(repsInput[ex.name] ?? '', 10) || ex.estReps
-      if (!isNaN(wVal) && wVal > 0) {
-        weights[ex.name] = wVal
-        repsMap[ex.name] = rVal
-      }
-    })
-
-    persistWorkout(pendingExercises, weights, repsMap)
   }
 
   async function handleDelete(id: string) {
@@ -187,8 +168,6 @@ export function LogWorkoutPage() {
       showBanner(`⚠️ ${err instanceof Error ? err.message : 'No se pudo borrar'}`)
     }
   }
-
-  const weightedPending = pendingExercises?.filter((ex) => ex.weighted) ?? []
 
   const sortedMuscles = selectedWorkout
     ? (Object.entries(selectedWorkout.muscles) as [MuscleKey, MuscleIntensity][])
@@ -222,7 +201,7 @@ export function LogWorkoutPage() {
         <div className="card">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
             <h2>🏋️ Nuevo Entrenamiento</h2>
-            <span className="brand-pill">VOZ + TEXTO</span>
+            <span className="brand-pill">IA · VOZ + TEXTO</span>
           </div>
 
           <label>Fecha de la sesión</label>
@@ -256,10 +235,7 @@ export function LogWorkoutPage() {
               <button
                 key={preset.label}
                 type="button"
-                onClick={() => {
-                  setRawText(preset.text)
-                  setPendingExercises(null)
-                }}
+                onClick={() => setRawText(preset.text)}
                 style={{
                   background: 'rgba(59,130,246,0.12)',
                   border: '1px solid rgba(59,130,246,0.35)',
@@ -359,67 +335,12 @@ export function LogWorkoutPage() {
           <button
             type="button"
             className="btn-primary"
-            onClick={handleAnalyze}
+            onClick={handleAnalyzeAndSave}
             disabled={saving}
             style={{ width: '100%' }}
           >
-            {saving ? 'Guardando...' : '⚡ Analizar y Guardar Sesión'}
+            {saving ? 'Analizando con IA...' : '⚡ Analizar y Guardar Sesión'}
           </button>
-
-          {/* PASO 2: CONFIRMACIÓN DE PESOS SI HAY CARGA EXTERNA */}
-          {weightedPending.length > 0 && (
-            <div style={{ marginTop: 20, borderTop: '1px solid var(--border)', paddingTop: 16 }}>
-              <h3 style={{ fontSize: '0.96rem', marginBottom: 10, color: 'var(--accent)' }}>
-                🏋️ Ejercicios con carga detectados. Confirma los pesos (kg):
-              </h3>
-
-              {weightedPending.map((ex) => (
-                <div
-                  key={ex.name}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 12,
-                    background: 'var(--surface-2)',
-                    padding: '10px 14px',
-                    borderRadius: 12,
-                    marginBottom: 10,
-                    border: '1px solid var(--border)',
-                  }}
-                >
-                  <div>
-                    <strong style={{ fontSize: '0.92rem' }}>{ex.name}</strong>
-                    <div style={{ fontSize: '0.75rem', color: 'var(--muted)' }}>
-                      ~<strong>{repsInput[ex.name] || ex.estReps} reps</strong> estimadas
-                      {ex.detectedWeightKg ? ` · Detectado: ${ex.detectedWeightKg} kg` : ''}
-                    </div>
-                  </div>
-                  <input
-                    type="number"
-                    placeholder="kg"
-                    min={0}
-                    step="0.5"
-                    value={weightsInput[ex.name] ?? ''}
-                    onChange={(e) =>
-                      setWeightsInput((prev) => ({ ...prev, [ex.name]: e.target.value }))
-                    }
-                    style={{ width: 95, marginBottom: 0, textAlign: 'right', fontWeight: 800 }}
-                  />
-                </div>
-              ))}
-
-              <button
-                type="button"
-                className="btn-primary"
-                disabled={saving}
-                onClick={handleConfirmSave}
-                style={{ marginTop: 8, width: '100%' }}
-              >
-                {saving ? 'Guardando...' : '✅ Confirmar y Generar Mapa Muscular'}
-              </button>
-            </div>
-          )}
         </div>
 
         {/* COLUMNA DERECHA: RESUMEN Y MAPA ANATÓMICO */}
