@@ -100,7 +100,7 @@ export function LogWorkoutPage() {
         },
       })
 
-   if (!aiError && aiData && !aiData.error) {
+      if (!aiError && aiData && !aiData.error) {
         metrics = {
           rawText: trimmed,
           date: date || todayIso,
@@ -403,59 +403,27 @@ export function LogWorkoutPage() {
                 </div>
               </div>
 
-              <div
-                style={{
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))',
-                  gap: 14,
-                  alignItems: 'center',
-                  marginTop: 18,
-                }}
-              >
-                <div>
-                  <h4 style={{ fontSize: '0.82rem', color: 'var(--muted)', marginBottom: 8 }}>
+              {/* MÚSCULOS IMPLICADOS + MAPA ANATÓMICO A ANCHO COMPLETO */}
+              <div style={{ marginTop: 18 }}>
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    flexWrap: 'wrap',
+                    gap: 8,
+                    marginBottom: 10,
+                  }}
+                >
+                  <h4 style={{ fontSize: '0.84rem', color: 'var(--muted)', margin: 0 }}>
                     Músculos implicados
                   </h4>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                    {sortedMuscles.map(([mKey, lvl]) => {
-                      const dotColor = lvl === 3 ? '#ef4444' : lvl === 2 ? '#f97316' : '#eab308'
-                      return (
-                        <span
-                          key={mKey}
-                          style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: 6,
-                            background: 'var(--surface-2)',
-                            border: '1px solid var(--border)',
-                            padding: '5px 10px',
-                            borderRadius: 8,
-                            fontSize: '0.8rem',
-                          }}
-                        >
-                          <span
-                            style={{
-                              width: 9,
-                              height: 9,
-                              borderRadius: '50%',
-                              background: dotColor,
-                              display: 'inline-block',
-                            }}
-                          />
-                          {MUSCLE_NAMES[mKey] || mKey}
-                        </span>
-                      )
-                    })}
-                  </div>
-
                   <div
                     style={{
-                      marginTop: 12,
-                      fontSize: '0.74rem',
+                      fontSize: '0.75rem',
                       color: 'var(--muted)',
                       display: 'flex',
                       gap: 10,
-                      flexWrap: 'wrap',
                     }}
                   >
                     <span>🔴 Alto</span>
@@ -464,12 +432,44 @@ export function LogWorkoutPage() {
                   </div>
                 </div>
 
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 14 }}>
+                  {sortedMuscles.map(([mKey, lvl]) => {
+                    const dotColor = lvl === 3 ? '#ef4444' : lvl === 2 ? '#f97316' : '#eab308'
+                    return (
+                      <span
+                        key={mKey}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 6,
+                          background: 'var(--surface-2)',
+                          border: '1px solid var(--border)',
+                          padding: '5px 10px',
+                          borderRadius: 8,
+                          fontSize: '0.8rem',
+                        }}
+                      >
+                        <span
+                          style={{
+                            width: 9,
+                            height: 9,
+                            borderRadius: '50%',
+                            background: dotColor,
+                            display: 'inline-block',
+                          }}
+                        />
+                        {MUSCLE_NAMES[mKey] || mKey}
+                      </span>
+                    )
+                  })}
+                </div>
+
                 <div
                   style={{
                     textAlign: 'center',
                     background: 'var(--bg)',
-                    padding: 10,
-                    borderRadius: 12,
+                    padding: '16px 12px',
+                    borderRadius: 14,
                     border: '1px solid var(--border)',
                   }}
                 >

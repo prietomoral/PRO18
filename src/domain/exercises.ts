@@ -11,6 +11,9 @@ export const MUSCLE_NAMES: Record<string, string> = {
   lowerback: 'Zona Lumbar',
   glutes: 'Glúteos',
   hamstrings: 'Isquiotibiales',
+  biceps: 'Bíceps',
+  triceps: 'Tríceps',
+  forearms: 'Antebrazos',
 }
 
 export const EXERCISE_DB: ExerciseDefinition[] = [
