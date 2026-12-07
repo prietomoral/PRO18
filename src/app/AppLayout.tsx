@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { NavLink, Outlet, Link } from 'react-router-dom'
 import { supabase } from '@/data/supabase'
 import { useAuthStore } from '@/features/auth/useAuthStore'
@@ -22,12 +22,26 @@ export function AppLayout() {
   const { workouts, fetchWorkouts } = useWorkoutStore()
   const { fetchCatalogAndRms } = useExercisesStore()
 
+  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
+    const saved = localStorage.getItem('pro18-theme')
+    return saved === 'light' ? 'light' : 'dark'
+  })
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme)
+    localStorage.setItem('pro18-theme', theme)
+  }, [theme])
+
   useEffect(() => {
     if (user?.id) {
       fetchWorkouts(user.id)
       fetchCatalogAndRms(user.id)
     }
   }, [user?.id, fetchWorkouts, fetchCatalogAndRms])
+
+  function toggleTheme() {
+    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))
+  }
 
   async function handleLogout() {
     await supabase.auth.signOut()
@@ -57,7 +71,7 @@ export function AppLayout() {
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <span
               className="stat-pill"
-              style={{ borderColor: rpgStats.rank.color, color: '#fff' }}
+              style={{ borderColor: rpgStats.rank.color }}
             >
               {rpgStats.rank.icon} Nvl {rpgStats.level} · {rpgStats.rank.title}
             </span>
@@ -70,6 +84,27 @@ export function AppLayout() {
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <button
+              type="button"
+              onClick={toggleTheme}
+              title={theme === 'dark' ? 'Cambiar a tema claro' : 'Cambiar a tema oscuro'}
+              style={{
+                background: 'var(--surface-2)',
+                border: '1px solid var(--border)',
+                color: 'var(--text)',
+                padding: '7px 11px',
+                borderRadius: 99,
+                fontSize: '0.78rem',
+                fontWeight: 700,
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+              }}
+            >
+              {theme === 'dark' ? '☀️ Claro' : '🌙 Oscuro'}
+            </button>
+
             <Link to="/perfil" className="user-badge">
               <img src={avatarSrc} alt={profile?.fullName || 'Atleta'} />
               <span>{profile?.fullName?.split(' ')[0] || 'Atleta'}</span>
@@ -82,7 +117,7 @@ export function AppLayout() {
               style={{
                 background: 'rgba(239, 68, 68, 0.14)',
                 border: '1px solid rgba(239, 68, 68, 0.35)',
-                color: '#fca5a5',
+                color: theme === 'dark' ? '#fca5a5' : '#dc2626',
                 padding: '7px 12px',
                 borderRadius: 99,
                 fontSize: '0.78rem',

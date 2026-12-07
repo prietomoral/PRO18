@@ -16,6 +16,39 @@
   --blue: #3b82f6;
   --radius: 16px;
   --radius-sm: 12px;
+  --header-bg: rgba(9, 12, 18, 0.85);
+  --nav-mobile-bg: rgba(18, 23, 34, 0.96);
+  --card-bg: linear-gradient(180deg, rgba(25, 32, 46, 0.65) 0%, var(--surface) 100%);
+  --card-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
+  --input-focus-bg: #0d111a;
+  --scheme: dark;
+}
+
+/* =========================================================
+   TEMA CLARO — CONTRASTE PRO (LIENZO PIZARRA + CABECERA CARBÓN)
+   ========================================================= */
+[data-theme='light'] {
+  --bg: #e4e9f0;
+  --surface: #fcfcfd;
+  --surface-2: #eef2f7;
+  --surface-hover: #dfe6f0;
+  --border: #cbd5e1;
+  --border-light: rgba(15, 23, 42, 0.1);
+  --text: #0f172a;
+  --muted: #475569;
+  --accent: #ea580c;
+  --accent-hover: #c2410c;
+  --accent-glow: rgba(234, 88, 12, 0.22);
+  --green: #15803d;
+  --red: #dc2626;
+  --amber: #b45309;
+  --blue: #1d4ed8;
+  --header-bg: #111827;
+  --nav-mobile-bg: rgba(252, 252, 253, 0.96);
+  --card-bg: linear-gradient(180deg, #ffffff 0%, #f5f7fb 100%);
+  --card-shadow: 0 10px 25px -5px rgba(15, 23, 42, 0.1), 0 4px 10px -4px rgba(15, 23, 42, 0.06);
+  --input-focus-bg: #ffffff;
+  --scheme: light;
 }
 
 * {
@@ -33,22 +66,37 @@ body {
   min-height: 100vh;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+/* Fondo con textura sutil de malla deportiva en tema claro */
+[data-theme='light'] body {
+  background-color: #e4e9f0;
+  background-image:
+    radial-gradient(at 0% 0%, rgba(249, 115, 22, 0.09) 0px, transparent 42%),
+    radial-gradient(at 100% 0%, rgba(37, 99, 235, 0.08) 0px, transparent 42%),
+    radial-gradient(#c3cddb 0.85px, transparent 0.85px);
+  background-size: 100% 100%, 100% 100%, 22px 22px;
 }
 
 /* =========================================================
    TIPOGRAFÍA Y CONTENEDORES
    ========================================================= */
 .card {
-  background: linear-gradient(180deg, rgba(25, 32, 46, 0.65) 0%, var(--surface) 100%);
+  background: var(--card-bg);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 24px;
   margin-bottom: 18px;
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
+  box-shadow: var(--card-shadow);
+}
+
+[data-theme='light'] .card {
+  border-top: 3px solid rgba(234, 88, 12, 0.45);
 }
 
 .card h2 {
-  font-size: 1.2rem;
+  font-size: 1.18rem;
   font-weight: 800;
   letter-spacing: -0.02em;
   display: flex;
@@ -57,14 +105,14 @@ body {
 }
 
 /* =========================================================
-   FORMULARIOS E INPUTS (Arregla cajas blancas y desalineadas)
+   FORMULARIOS E INPUTS
    ========================================================= */
 label {
   display: block;
-  font-size: 0.78rem;
+  font-size: 0.75rem;
   font-weight: 700;
   text-transform: uppercase;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.05em;
   color: var(--muted);
   margin-bottom: 6px;
 }
@@ -89,12 +137,24 @@ textarea {
   margin-bottom: 16px;
   outline: none;
   transition: border-color 0.18s ease, box-shadow 0.18s ease, background 0.18s ease;
-  color-scheme: dark;
+  color-scheme: var(--scheme);
+}
+
+[data-theme='light'] input[type='text'],
+[data-theme='light'] input[type='email'],
+[data-theme='light'] input[type='password'],
+[data-theme='light'] input[type='number'],
+[data-theme='light'] input[type='date'],
+[data-theme='light'] select,
+[data-theme='light'] textarea {
+  background: #edf1f7;
+  border-color: #cbd5e1;
 }
 
 input::placeholder,
 textarea::placeholder {
-  color: #475569;
+  color: var(--muted);
+  opacity: 0.8;
 }
 
 input:focus,
@@ -102,12 +162,12 @@ select:focus,
 textarea:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-glow);
-  background: #0d111a;
+  background: var(--input-focus-bg);
 }
 
 select {
   appearance: none;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23475569' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: right 14px center;
   padding-right: 38px;
@@ -115,7 +175,7 @@ select {
 }
 
 /* =========================================================
-   BOTONES MODERNOS (Táctiles para móvil)
+   BOTONES MODERNOS
    ========================================================= */
 button {
   font-family: inherit;
@@ -136,14 +196,14 @@ button {
   font-weight: 800;
   letter-spacing: 0.01em;
   cursor: pointer;
-  box-shadow: 0 6px 20px rgba(249, 115, 22, 0.35);
+  box-shadow: 0 6px 20px rgba(249, 115, 22, 0.34);
   transition: transform 0.15s ease, box-shadow 0.15s ease, filter 0.15s ease;
 }
 
 .btn-primary:hover:not(:disabled) {
-  filter: brightness(1.08);
+  filter: brightness(1.06);
   transform: translateY(-1px);
-  box-shadow: 0 10px 24px rgba(249, 115, 22, 0.45);
+  box-shadow: 0 10px 24px rgba(249, 115, 22, 0.42);
 }
 
 .btn-primary:active:not(:disabled) {
@@ -174,7 +234,7 @@ button {
 
 .btn-secondary:hover {
   background: var(--surface-hover);
-  border-color: #3b4a63;
+  border-color: var(--accent);
 }
 
 .btn-danger {
@@ -193,9 +253,16 @@ button {
   transition: all 0.15s ease;
 }
 
+[data-theme='light'] .btn-danger {
+  background: #fee2e2;
+  color: #b91c1c;
+  border-color: #fca5a5;
+}
+
 .btn-danger:hover {
-  background: rgba(239, 68, 68, 0.26);
-  color: #fff;
+  background: #ef4444;
+  border-color: #ef4444;
+  color: #ffffff;
 }
 
 .chip-btn {
@@ -214,25 +281,60 @@ button {
 .chip-btn.active {
   border-color: var(--accent);
   background: rgba(249, 115, 22, 0.15);
+  color: var(--text);
+}
+
+[data-theme='light'] .chip-btn.active {
+  background: #ea580c;
   color: #ffffff;
+  border-color: #ea580c;
 }
 
 /* =========================================================
-   SHELL DE LA APP (Header + Navegación Mobile-First)
+   SHELL DE LA APP (Cabecera Carbón en Claro + Nav)
    ========================================================= */
 .app-shell {
   min-height: 100vh;
-  padding-bottom: 88px; /* Espacio para la barra inferior en móvil */
+  padding-bottom: 88px;
 }
 
 .app-header {
   position: sticky;
   top: 0;
   z-index: 40;
-  background: rgba(9, 12, 18, 0.85);
+  background: var(--header-bg);
   backdrop-filter: blur(14px);
   border-bottom: 1px solid var(--border);
   padding: 12px 18px;
+}
+
+/* En tema claro, cabecera carbón contrastada para romper el blanco */
+[data-theme='light'] .app-header {
+  background: linear-gradient(90deg, #0f172a 0%, #1e293b 100%);
+  border-bottom: 2px solid #ea580c;
+  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.18);
+}
+
+[data-theme='light'] .app-header .brand-logo {
+  color: #f8fafc;
+}
+
+[data-theme='light'] .app-header .stat-pill {
+  background: rgba(255, 255, 255, 0.09);
+  border-color: rgba(255, 255, 255, 0.16);
+  color: #f8fafc;
+}
+
+[data-theme='light'] .app-header .user-badge {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(255, 255, 255, 0.18);
+  color: #f8fafc;
+}
+
+[data-theme='light'] .app-header button[title*='tema'] {
+  background: rgba(255, 255, 255, 0.12) !important;
+  border-color: rgba(255, 255, 255, 0.22) !important;
+  color: #f8fafc !important;
 }
 
 .app-header-inner {
@@ -266,9 +368,9 @@ button {
   letter-spacing: 0.08em;
   padding: 3px 8px;
   border-radius: 99px;
-  background: rgba(249, 115, 22, 0.14);
-  color: var(--accent);
-  border: 1px solid rgba(249, 115, 22, 0.35);
+  background: rgba(249, 115, 22, 0.16);
+  color: #fb923c;
+  border: 1px solid rgba(249, 115, 22, 0.4);
 }
 
 .user-badge {
@@ -292,14 +394,13 @@ button {
   object-fit: cover;
 }
 
-/* Navegación adaptable: Barra inferior fija en móvil / Tabs arriba en escritorio */
 .app-nav {
   position: fixed;
   bottom: 0;
   left: 0;
   right: 0;
   z-index: 50;
-  background: rgba(18, 23, 34, 0.96);
+  background: var(--nav-mobile-bg);
   backdrop-filter: blur(16px);
   border-top: 1px solid var(--border);
   display: flex;
@@ -334,7 +435,7 @@ button {
 
 .nav-item.active {
   color: var(--accent);
-  background: rgba(249, 115, 22, 0.12);
+  background: rgba(249, 115, 22, 0.14);
 }
 
 .app-main {
@@ -343,7 +444,6 @@ button {
   padding: 0 16px;
 }
 
-/* Escritorio (>= 768px): Navegación arriba en formato píldoras */
 @media (min-width: 768px) {
   .app-shell {
     padding-bottom: 32px;
@@ -364,18 +464,44 @@ button {
     flex: 0 0 auto;
     flex-direction: row;
     gap: 8px;
-    padding: 10px 16px;
-    font-size: 0.88rem;
+    padding: 9px 15px;
+    font-size: 0.86rem;
     background: var(--surface);
     border: 1px solid var(--border);
+    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.06);
   }
 
   .nav-item.active {
     background: var(--accent);
     border-color: var(--accent);
     color: #ffffff;
-    box-shadow: 0 4px 14px rgba(249, 115, 22, 0.35);
+    box-shadow: 0 4px 14px rgba(234, 88, 12, 0.35);
   }
+}
+
+/* =========================================================
+   AJUSTES ESPECÍFICOS DE CONTRASTE EN MODO CLARO
+   ========================================================= */
+/* Botones azul claro (+ Running 5K, etc.) con buen contraste */
+[data-theme='light'] button[style*='#93c5fd'],
+[data-theme='light'] button[style*='rgb(147, 197, 253)'] {
+  background: #dbeafe !important;
+  border-color: #93c5fd !important;
+  color: #1e3a8a !important;
+}
+
+[data-theme='light'] button[style*='#93c5fd']:hover,
+[data-theme='light'] button[style*='rgb(147, 197, 253)']:hover {
+  background: #bfdbfe !important;
+}
+
+/* Tarjeta RPG de Nivel/XP con degradado cálido y borde marcado */
+[data-theme='light'] .app-main > div > div:first-child[style*='gradient'],
+[data-theme='light'] .app-main > div > div:first-child[style*='background'] {
+  background: linear-gradient(135deg, #fff7ed 0%, #ffedd5 55%, #fed7aa 100%) !important;
+  border: 1px solid #fdba74 !important;
+  box-shadow: 0 8px 22px rgba(234, 88, 12, 0.12) !important;
+  color: #0f172a !important;
 }
 
 /* =========================================================
@@ -415,6 +541,7 @@ button {
   gap: 5px;
   background: var(--surface-2);
   border: 1px solid var(--border);
+  color: var(--text);
   padding: 6px 12px;
   border-radius: 99px;
   font-size: 0.82rem;
@@ -434,6 +561,11 @@ button {
   border-radius: 14px;
   padding: 14px 10px;
   text-align: center;
+}
+
+[data-theme='light'] .equiv-box {
+  background: #edf1f7;
+  border-color: #cbd5e1;
 }
 
 .equiv-val {
@@ -476,7 +608,6 @@ button {
     gap: 10px 8px;
   }
 
-  /* 1. Logo PRO 18 arriba a la izquierda */
   .app-header-inner > *:first-child {
     order: 1;
     display: flex;
@@ -489,12 +620,10 @@ button {
     gap: 6px;
   }
 
-  /* Ocultar etiqueta HYROX & WOD en móvil para dejar espacio */
   .brand-pill {
     display: none;
   }
 
-  /* 2. Perfil y botón Salir arriba a la derecha sin cortarse */
   .app-header-inner > *:last-child {
     order: 2;
     margin-left: auto;
@@ -508,7 +637,6 @@ button {
     font-size: 0.78rem;
   }
 
-  /* 3. Métricas (Nvl, racha, kcal, burger, cerveza) en la fila inferior */
   .app-header-inner > *:nth-child(2) {
     order: 3;
     width: 100%;

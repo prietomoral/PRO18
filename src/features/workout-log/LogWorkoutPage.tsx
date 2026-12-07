@@ -365,7 +365,7 @@ export function LogWorkoutPage() {
 
   function showBanner(msg: string) {
     setToastMsg(msg)
-    setTimeout(() => setToastMsg(null), 6500)
+    setTimeout(() => setToastMsg(null), 8500)
   }
 
   function formatBodyweightDescriptor(numVal: number): string {
@@ -475,24 +475,27 @@ export function LogWorkoutPage() {
     const trimmed = rawText.trim()
     if (!trimmed) {
       showBanner('⚠️ Escribe o dicta primero el entrenamiento de hoy.')
+      window.scrollTo({ top: 0, behavior: 'smooth' })
       return
     }
     if (!user) {
       showBanner('⚠️ No se detectó sesión de usuario activa.')
+      window.scrollTo({ top: 0, behavior: 'smooth' })
       return
     }
 
+    // Solo pedir confirmación si hay pesas sin kg (ignoramos ritmos de sprints cortos en WODs)
     const unfilledWeights = detectedWeights.some(
       (r) =>
         !r.isBodyweightLoad &&
         r.detectedKg === null &&
         !(parseFloat((customWeights[r.key] || '').replace(',', '.')) > 0)
     )
-    const unfilledCardio = cardioSession.detected && !effectiveCardioPace
 
-    if (!skipPrompts && (unfilledWeights || unfilledCardio)) {
+    if (!skipPrompts && unfilledWeights) {
       setShowMissingPrompt(true)
-      showBanner('💡 Completa el peso o tiempo medio abajo para un cálculo exacto, o pulsa "Guardar igualmente".')
+      showBanner('💡 Completa el peso usado abajo para un cálculo exacto, o pulsa "Guardar igualmente".')
+      window.scrollTo({ top: 0, behavior: 'smooth' })
       return
     }
 
@@ -503,29 +506,12 @@ export function LogWorkoutPage() {
 
       const { enrichedText, finalWeights, newMaxRecords } = buildEnrichedWorkoutData(trimmed)
 
+      // 1. Primero reconocimiento local (instantáneo y exacto)
+      const matched = parseWorkoutText(enrichedText)
       let metrics
-      const { data: aiData, error: aiError } = await supabase.functions.invoke('analyze-workout', {
-        body: {
-          rawText: enrichedText,
-          weightKg: profile?.weightKg ?? 75,
-        },
-      })
+      let aiFallbackNotice: string | null = null
 
-      if (!aiError && aiData && !aiData.error) {
-        metrics = {
-          rawText: enrichedText,
-          date: date || todayIso,
-          kcal: aiData.kcal,
-          tonnage: aiData.tonnage,
-          burgers: aiData.burgers,
-          beers: aiData.beers,
-          muscles: aiData.muscles,
-          weights: finalWeights,
-          repsMap: {},
-          modalities: { G: 0, M: 0, W: 0 },
-        }
-      } else {
-        const matched = parseWorkoutText(enrichedText)
+      if (matched.length > 0) {
         metrics = computeWorkoutMetrics({
           rawText: enrichedText,
           date: date || todayIso,
@@ -534,15 +520,67 @@ export function LogWorkoutPage() {
           repsMap: {},
           profile,
         })
+      } else {
+        // 2. Si el texto es libre/ambiguo, delegamos en la Edge Function con IA
+        try {
+          const { data: aiData, error: aiError } = await supabase.functions.invoke('analyze-workout', {
+            body: {
+              rawText: enrichedText,
+              text: enrichedText,
+              weightKg: profile?.weightKg ?? 75,
+            },
+          })
+
+          if (!aiError && aiData && !aiData.error && typeof aiData.kcal === 'number') {
+            metrics = {
+              rawText: enrichedText,
+              date: date || todayIso,
+              kcal: aiData.kcal,
+              tonnage: aiData.tonnage ?? 0,
+              burgers: aiData.burgers ?? 0,
+              beers: aiData.beers ?? 0,
+              muscles: aiData.muscles ?? {},
+              weights: finalWeights,
+              repsMap: {},
+              modalities: { G: 0, M: 0, W: 0 },
+            }
+          } else {
+            const rawErr = String(aiData?.error || aiError?.message || '')
+            const isOverloaded = /high demand|overloaded|429|503|quota/i.test(rawErr)
+            aiFallbackNotice = isOverloaded
+              ? 'ℹ️ IA saturada en este momento: no pudo analizar el texto libre y se guardó con estimación base.'
+              : 'ℹ️ IA no disponible: el texto no coincidía con ejercicios estándar y se guardó con estimación base.'
+          }
+        } catch {
+          aiFallbackNotice =
+            'ℹ️ Sin conexión con el servicio de IA: el entreno se guardó con estimación base.'
+        }
+
+        // 3. Respaldo garantizado si la IA falló o estaba saturada
+        if (!metrics) {
+          metrics = computeWorkoutMetrics({
+            rawText: enrichedText,
+            date: date || todayIso,
+            exercises: [],
+            weights: finalWeights,
+            repsMap: {},
+            profile,
+          })
+        }
       }
 
       const saved = await addWorkout(user.id, profile?.fullName || 'Atleta', metrics)
 
-      // Solo sincroniza como RM las cargas positivas (> 0 kg), nunca asistencias con goma (< 0 kg)
-      const positiveWeightsOnly = Object.fromEntries(
-        Object.entries(finalWeights).filter(([, kg]) => kg > 0)
-      )
-      const syncedCatalogRms = await syncWeightsToRms(user.id, enrichedText, positiveWeightsOnly)
+      // Sincroniza como RM solo cargas positivas (> 0 kg), sin abortar el guardado si falla la red
+      let syncedCatalogRms: string[] = []
+      try {
+        const positiveWeightsOnly = Object.fromEntries(
+          Object.entries(finalWeights).filter(([, kg]) => kg > 0)
+        )
+        syncedCatalogRms = await syncWeightsToRms(user.id, enrichedText, positiveWeightsOnly)
+      } catch (rmErr) {
+        console.warn('No se pudieron actualizar RMs en catálogo:', rmErr)
+      }
 
       const allMyUpdated = [saved, ...myWorkouts]
       const gainedXp = calculateWorkoutXp(saved)
@@ -577,13 +615,16 @@ export function LogWorkoutPage() {
       setCardioPaceOrTime('')
       setShowMissingPrompt(false)
 
-      showBanner(
+      const baseSuccess =
         `✅ +${gainedXp} XP · ${saved.kcal} kcal` +
-          (saved.tonnage > 0 ? ` · ${saved.tonnage.toLocaleString('es-ES')} kg movidos` : '') +
-          (extras.length > 0 ? ` | ${extras.join(' · ')}` : '')
-      )
+        (saved.tonnage > 0 ? ` · ${saved.tonnage.toLocaleString('es-ES')} kg movidos` : '') +
+        (extras.length > 0 ? ` | ${extras.join(' · ')}` : '')
+
+      showBanner(aiFallbackNotice ? `${baseSuccess}\n${aiFallbackNotice}` : baseSuccess)
+      window.scrollTo({ top: 0, behavior: 'smooth' })
     } catch (err) {
       showBanner(`⚠️ Error al guardar: ${err instanceof Error ? err.message : 'Revisa la conexión con Supabase'}`)
+      window.scrollTo({ top: 0, behavior: 'smooth' })
     } finally {
       setSaving(false)
     }
@@ -620,6 +661,8 @@ export function LogWorkoutPage() {
             border: '1px solid var(--accent)',
             fontWeight: 700,
             fontSize: '0.9rem',
+            whiteSpace: 'pre-line',
+            lineHeight: 1.45,
           }}
         >
           {toastMsg}

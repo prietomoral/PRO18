@@ -5,6 +5,9 @@ import { router } from '@/app/router'
 import { useAuthStore } from '@/features/auth/useAuthStore'
 import '@/styles/theme.css'
 
+const savedTheme = localStorage.getItem('pro18-theme') === 'light' ? 'light' : 'dark'
+document.documentElement.setAttribute('data-theme', savedTheme)
+
 function Root() {
   const initialize = useAuthStore((s) => s.initialize)
 
