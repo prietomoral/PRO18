@@ -3,12 +3,14 @@ import { NavLink, Outlet, Link } from 'react-router-dom'
 import { supabase } from '@/data/supabase'
 import { useAuthStore } from '@/features/auth/useAuthStore'
 import { useWorkoutStore } from '@/features/workout-log/useWorkoutStore'
+import { useExercisesStore } from '@/features/exercises/useExercisesStore'
 import { computeGamificationStats } from '@/domain/gamification'
 import { Footer } from '@/components/layout/Footer'
 
 const NAV_ITEMS = [
   { to: '/registrar', icon: '⚡', label: 'Entrenar' },
   { to: '/historial', icon: '📋', label: 'Historial' },
+  { to: '/ejercicios', icon: '📚', label: 'Ejercicios' },
   { to: '/analiticas', icon: '📊', label: 'Analíticas' },
   { to: '/retos', icon: '🏆', label: 'Retos' },
   { to: '/companeros', icon: '👥', label: 'Grupo' },
@@ -18,12 +20,14 @@ const NAV_ITEMS = [
 export function AppLayout() {
   const { user, profile } = useAuthStore()
   const { workouts, fetchWorkouts } = useWorkoutStore()
+  const { fetchCatalogAndRms } = useExercisesStore()
 
   useEffect(() => {
     if (user?.id) {
       fetchWorkouts(user.id)
+      fetchCatalogAndRms(user.id)
     }
-  }, [user?.id, fetchWorkouts])
+  }, [user?.id, fetchWorkouts, fetchCatalogAndRms])
 
   async function handleLogout() {
     await supabase.auth.signOut()

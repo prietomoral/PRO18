@@ -1,13 +1,14 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { supabase } from '@/data/supabase'
 import { useAuthStore } from '@/features/auth/useAuthStore'
 import { useWorkoutStore } from './useWorkoutStore'
+import { useExercisesStore } from '@/features/exercises/useExercisesStore'
 import { useVoiceInput } from './useVoiceInput'
 import { MUSCLE_NAMES } from '@/domain/exercises'
 import { computeWorkoutMetrics, parseWorkoutText } from '@/domain/workoutCalculator'
 import { calculateWorkoutXp, computeGamificationStats } from '@/domain/gamification'
 import { computeAchievements, detectNewPersonalRecords } from '@/domain/achievements'
-import type { MuscleIntensity, MuscleKey } from '@/domain/types'
+import type { MuscleIntensity, MuscleKey, WorkoutSession } from '@/domain/types'
 import { BodyHeatmapSvg } from '@/components/charts/BodyHeatmapSvg'
 import { AthleteXpCard } from '@/components/gamification/AthleteXpCard'
 import { AchievementsGrid } from '@/components/gamification/AchievementsGrid'
@@ -32,22 +33,316 @@ const PRESET_WODS = [
   },
 ]
 
+interface WeightedExerciseRule {
+  key: string
+  label: string
+  pattern: RegExp
+  quickKg: number[]
+  catalogRmKg?: number
+  isBodyweightLoad?: boolean
+}
+
+interface DetectedWeightedExercise extends WeightedExerciseRule {
+  detectedKg: number | null
+}
+
+const BASE_WEIGHTED_EXERCISES: WeightedExerciseRule[] = [
+  {
+    key: 'pull_up',
+    label: 'Dominadas (Goma -kg / Lastre +kg)',
+    pattern: /dominadas?|pull\s*ups?/i,
+    quickKg: [-20, -15, -10, -5, 0, 5, 10, 15, 20, 30],
+    isBodyweightLoad: true,
+  },
+  {
+    key: 'dips',
+    label: 'Fondos (Goma -kg / Lastre +kg)',
+    pattern: /fondos?|dips?/i,
+    quickKg: [-20, -15, -10, -5, 0, 5, 10, 15, 20, 30],
+    isBodyweightLoad: true,
+  },
+  {
+    key: 'muscle_up',
+    label: 'Muscle-Up (Goma -kg / Lastre +kg)',
+    pattern: /muscle\s*ups?/i,
+    quickKg: [-20, -15, -10, -5, 0, 2.5, 5, 10, 15],
+    isBodyweightLoad: true,
+  },
+  { key: 'wall_ball', label: 'Wall Ball', pattern: /wall\s*balls?|bal[oó]n\s*medicinal/i, quickKg: [4, 6, 9, 12] },
+  {
+    key: 'kettlebell',
+    label: 'Kettlebell',
+    pattern: /(?:kettlebells?|kb\b|pesa\s*rusa)(?:\s+(?:swings?|snatch(?:es)?|cleans?|thrusters?|goblet\s*squats?))?/i,
+    quickKg: [12, 16, 20, 24, 32],
+  },
+  {
+    key: 'dumbbell',
+    label: 'Mancuerna / Dumbbell',
+    pattern: /(?:dumbbells?|mancuernas?|db\b)(?:\s+(?:snatch(?:es)?|cleans?|thrusters?|press(?:es)?|lunges?|rows?))?/i,
+    quickKg: [10, 15, 20, 22.5, 25],
+  },
+  { key: 'power_clean', label: 'Clean / Cargada', pattern: /power\s*cleans?|squat\s*cleans?|cleans?|cargadas?/i, quickKg: [40, 50, 60, 70, 80] },
+  { key: 'snatch', label: 'Snatch / Arrancada', pattern: /snatch(es)?|arrancadas?/i, quickKg: [20, 30, 40, 50, 60] },
+  { key: 'thruster', label: 'Thruster', pattern: /thrusters?/i, quickKg: [30, 40, 45, 50, 60] },
+  { key: 'squat', label: 'Sentadilla con peso', pattern: /back\s*squats?|front\s*squats?|sentadillas?/i, quickKg: [40, 60, 80, 100, 120] },
+  { key: 'deadlift', label: 'Peso muerto', pattern: /deadlifts?|peso\s*muerto/i, quickKg: [60, 80, 100, 120, 140] },
+  { key: 'press', label: 'Press hombro / banca', pattern: /push\s*press|shoulder\s*press|bench\s*press|press\s*militar|press\s*banca/i, quickKg: [30, 40, 50, 60, 80] },
+  { key: 'sled_push', label: 'Sled Push (Trineo)', pattern: /sled\s*push|empuje\s*de\s*trineo/i, quickKg: [80, 102, 125, 152, 202] },
+  { key: 'sled_pull', label: 'Sled Pull (Trineo)', pattern: /sled\s*pull|arrastre\s*de\s*trineo/i, quickKg: [60, 78, 103, 128] },
+  { key: 'farmers_carry', label: 'Farmers Carry', pattern: /farmers?\s*carry|paseo\s*del\s*granjero/i, quickKg: [16, 24, 32] },
+  { key: 'sandbag', label: 'Sandbag (Saco)', pattern: /sandbags?|saco/i, quickKg: [10, 20, 30] },
+]
+
+const PACE_PRESETS = ['3:30/km', '4:00/km', '4:30/km', '5:00/km', '5:30/km', '6:00/km']
+
 function getIsoDaysAgo(days: number): string {
   const d = new Date()
   d.setDate(d.getDate() - days)
   return d.toISOString().split('T')[0]
 }
 
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function formatSignedKg(kg: number, isBodyweightLoad?: boolean): string {
+  if (!isBodyweightLoad) return `${kg} kg`
+  if (kg < 0) return `🪢 ${kg} kg (Goma)`
+  if (kg === 0) return '0 kg (Corporal)'
+  return `+${kg} kg`
+}
+
+/** Detecta todos los ejercicios con carga, lastre (+kg) o asistencia con goma (-kg) sin duplicar ejercicios compuestos */
+function detectWeightedExercises(text: string, rules: WeightedExerciseRule[]): DetectedWeightedExercise[] {
+  if (!text.trim()) return []
+  const results: DetectedWeightedExercise[] = []
+  const claimedRanges: Array<[number, number]> = []
+
+  const orderedRules = [...rules].sort((a, b) => {
+    const aCompound = a.key === 'dumbbell' || a.key === 'kettlebell' ? 1 : 0
+    const bCompound = b.key === 'dumbbell' || b.key === 'kettlebell' ? 1 : 0
+    return bCompound - aCompound
+  })
+
+  for (const rule of orderedRules) {
+    const globalPattern = new RegExp(rule.pattern.source, 'gi')
+    let match: RegExpExecArray | null
+
+    while ((match = globalPattern.exec(text)) !== null) {
+      const start = match.index
+      const end = start + match[0].length
+
+      const isOverlapping = claimedRanges.some(([cStart, cEnd]) => start >= cStart && end <= cEnd)
+      if (isOverlapping) continue
+
+      const afterSlice = text.slice(start, Math.min(text.length, end + 40))
+      const kgMatch = afterSlice.match(/([+-]?\s*\d+(?:[.,]\d+)?)\s*(?:kg|kilos?|lb|libras?)\b/i)
+      let detectedKg: number | null = null
+
+      if (kgMatch) {
+        const rawNum = parseFloat(kgMatch[1].replace(/\s+/g, '').replace(',', '.'))
+        if (!Number.isNaN(rawNum)) {
+          const hasBandContext = /\b(?:gomas?|asistid[ao]s?|band)\b/i.test(afterSlice)
+          detectedKg = hasBandContext && rawNum > 0 ? -rawNum : rawNum
+        }
+      }
+
+      const claimEnd = kgMatch ? start + (kgMatch.index ?? 0) + kgMatch[0].length : end + 12
+      claimedRanges.push([start, claimEnd])
+
+      results.push({ ...rule, detectedKg })
+      break
+    }
+  }
+
+  return results
+}
+
+/** Detecta cualquier carrera/distancia y extrae su ritmo o tiempo si ya viene en el texto */
+function detectCardioSession(text: string): {
+  detected: boolean
+  distanceLabel: string
+  detectedPaceOrTime: string | null
+} {
+  if (!text.trim()) return { detected: false, distanceLabel: '', detectedPaceOrTime: null }
+  const distMatch = text.match(/(\d+(?:[.,]\d+)?)\s*(km|kil[oó]metros?|m|metros?)\b/i)
+  const hasRunWord = /\b(run|running|correr|corriendo|carrera|trote|sprint|series)\b/i.test(text)
+  if (!distMatch && !hasRunWord) return { detected: false, distanceLabel: '', detectedPaceOrTime: null }
+
+  if (distMatch && !hasRunWord) {
+    const around = text.slice(
+      Math.max(0, (distMatch.index ?? 0) - 10),
+      Math.min(text.length, (distMatch.index ?? 0) + distMatch[0].length + 20)
+    )
+    if (/sled|burpee|farmers|sandbag|lunge|zancada/i.test(around)) {
+      return { detected: false, distanceLabel: '', detectedPaceOrTime: null }
+    }
+  }
+
+  let detectedPaceOrTime: string | null = null
+  const colonMatch = text.match(/\b(\d{1,2}\s*[:']\s*\d{2}(?:\s*\/km)?)\b/i)
+  const minKmMatch = text.match(/\b(\d{1,2})(?:[.,](\d+))?\s*minutos?\s*(?:el|por|\/)\s*km\b/i)
+  const timeMatch = text.match(/\ben\s+(\d+\s*(?:min(?:utos?)?|seg(?:undos?)?|s\b))\b/i)
+
+  if (colonMatch) {
+    detectedPaceOrTime = colonMatch[1].replace(/\s+/g, '')
+  } else if (minKmMatch) {
+    const mins = minKmMatch[1]
+    const secs = minKmMatch[2]
+      ? String(Math.round(parseFloat(`0.${minKmMatch[2]}`) * 60)).padStart(2, '0')
+      : '00'
+    detectedPaceOrTime = `${mins}:${secs}/km`
+  } else if (timeMatch) {
+    detectedPaceOrTime = timeMatch[1]
+  }
+
+  return {
+    detected: true,
+    distanceLabel: distMatch ? distMatch[0] : 'la carrera',
+    detectedPaceOrTime,
+  }
+}
+
+/** Extrae pesos o asistencias (-kg / +kg) explícitos del texto sin solapar compuestos */
+function extractWeightsFromText(text?: string, rules: WeightedExerciseRule[] = BASE_WEIGHTED_EXERCISES): Record<string, number> {
+  const found: Record<string, number> = {}
+  if (!text) return found
+
+  const claimedRanges: Array<[number, number]> = []
+  const orderedRules = [...rules].sort((a, b) => {
+    const aCompound = a.key === 'dumbbell' || a.key === 'kettlebell' ? 1 : 0
+    const bCompound = b.key === 'dumbbell' || b.key === 'kettlebell' ? 1 : 0
+    return bCompound - aCompound
+  })
+
+  for (const rule of orderedRules) {
+    const regex = new RegExp(
+      `(?:${rule.pattern.source})([^\\d+\\n-]{0,28})([+-]?\\s*\\d+(?:[.,]\\d+)?)\\s*(?:kg|kilos?)`,
+      'gi'
+    )
+    let m: RegExpExecArray | null
+    while ((m = regex.exec(text)) !== null) {
+      const start = m.index
+      const end = start + m[0].length
+      if (claimedRanges.some(([cStart, cEnd]) => start >= cStart && end <= cEnd)) continue
+
+      const between = m[m.length - 2] ?? ''
+      const rawNumber = m[m.length - 1]
+      const val = parseFloat(rawNumber.replace(/\s+/g, '').replace(',', '.'))
+      if (!Number.isNaN(val) && val !== 0) {
+        const isBand = /\b(?:gomas?|asistid[ao]s?|band)\b/i.test(between)
+        const signedVal = isBand && val > 0 ? -val : val
+        found[rule.key] = signedVal
+        claimedRanges.push([start, end])
+        break
+      }
+    }
+  }
+  return found
+}
+
+/** Calcula el peso máximo histórico combinando sesiones previas y RMs del catálogo */
+function computeHistoricalMaxWeights(
+  workouts: WorkoutSession[],
+  rules: WeightedExerciseRule[]
+): Record<string, number> {
+  const maxMap: Record<string, number> = {}
+
+  for (const r of rules) {
+    if (r.catalogRmKg && r.catalogRmKg > 0) {
+      maxMap[r.key] = r.catalogRmKg
+    }
+  }
+
+  for (const w of workouts) {
+    const stored = (w.weights ?? {}) as Record<string, number>
+    for (const [k, v] of Object.entries(stored)) {
+      if (typeof v === 'number' && v > 0 && v > (maxMap[k] ?? 0)) {
+        maxMap[k] = v
+      }
+    }
+    const parsedFromText = extractWeightsFromText(w.rawText || '', rules)
+    for (const [k, v] of Object.entries(parsedFromText)) {
+      if (v > 0 && v > (maxMap[k] ?? 0)) {
+        maxMap[k] = v
+      }
+    }
+  }
+  return maxMap
+}
+
 export function LogWorkoutPage() {
   const { user, profile } = useAuthStore()
   const { workouts, selectedWorkout, addWorkout, deleteWorkout } = useWorkoutStore()
+  const { exercises: catalogExercises, userRms, syncWeightsToRms } = useExercisesStore()
 
   const [date, setDate] = useState(getIsoDaysAgo(0))
   const [rawText, setRawText] = useState('')
   const [saving, setSaving] = useState(false)
   const [toastMsg, setToastMsg] = useState<string | null>(null)
 
-  const myWorkouts = workouts.filter((w) => w.userId === user?.id)
+  const [customWeights, setCustomWeights] = useState<Record<string, string>>({})
+  const [cardioPaceOrTime, setCardioPaceOrTime] = useState('')
+  const [showMissingPrompt, setShowMissingPrompt] = useState(false)
+
+  // Combina las reglas base con los ejercicios cargados desde Supabase (y sus RMs)
+  const weightedRules = useMemo<WeightedExerciseRule[]>(() => {
+    const merged: WeightedExerciseRule[] = BASE_WEIGHTED_EXERCISES.map((base) => {
+      const catMatch = catalogExercises.find(
+        (c) =>
+          c.slug.includes(base.key.replace('_', '-')) ||
+          c.synonyms.some((s) => base.pattern.test(s))
+      )
+      const rmKg = catMatch ? userRms[catMatch.id]?.maxWeightKg ?? undefined : undefined
+      return { ...base, catalogRmKg: rmKg }
+    })
+
+    for (const cat of catalogExercises) {
+      if (cat.modality !== 'W') continue
+      const terms = [cat.name, ...cat.synonyms].filter((t) => t.trim().length >= 3)
+      if (terms.length === 0) continue
+
+      const alreadyCovered = merged.some((r) => terms.some((t) => r.pattern.test(t)))
+      if (alreadyCovered) continue
+
+      const pattern = new RegExp(terms.map(escapeRegExp).join('|'), 'i')
+      const quickSet = new Set<number>([20, 40, 60])
+      if (cat.scaledWeight) quickSet.add(cat.scaledWeight)
+      if (cat.rxWeightFemale) quickSet.add(cat.rxWeightFemale)
+      if (cat.rxWeightMale) quickSet.add(cat.rxWeightMale)
+      const rmKg = userRms[cat.id]?.maxWeightKg ?? undefined
+      if (rmKg) quickSet.add(rmKg)
+
+      merged.push({
+        key: cat.slug.replace(/-/g, '_'),
+        label: cat.name,
+        pattern,
+        quickKg: Array.from(quickSet).sort((a, b) => a - b),
+        catalogRmKg: rmKg,
+      })
+    }
+
+    return merged
+  }, [catalogExercises, userRms])
+
+  const myWorkouts = useMemo(
+    () => workouts.filter((w) => w.userId === user?.id),
+    [workouts, user?.id]
+  )
+  const historicalMaxWeights = useMemo(
+    () => computeHistoricalMaxWeights(myWorkouts, weightedRules),
+    [myWorkouts, weightedRules]
+  )
+
+  const detectedWeights = useMemo(
+    () => detectWeightedExercises(rawText, weightedRules),
+    [rawText, weightedRules]
+  )
+  const cardioSession = useMemo(() => detectCardioSession(rawText), [rawText])
+  const hasPendingQuestions = detectedWeights.length > 0 || cardioSession.detected
+  const effectiveCardioPace =
+    cardioPaceOrTime.trim() || cardioSession.detectedPaceOrTime || ''
+
   const rpgStats = computeGamificationStats(myWorkouts)
   const achievements = computeAchievements(myWorkouts, rpgStats.streakDays)
 
@@ -70,10 +365,111 @@ export function LogWorkoutPage() {
 
   function showBanner(msg: string) {
     setToastMsg(msg)
-    setTimeout(() => setToastMsg(null), 6000)
+    setTimeout(() => setToastMsg(null), 6500)
   }
 
-  async function handleAnalyzeAndSave() {
+  function formatBodyweightDescriptor(numVal: number): string {
+    if (numVal < 0) return `asistidas con goma (${numVal} kg)`
+    return `lastradas (+${numVal} kg)`
+  }
+
+  function handleSelectExerciseWeight(rule: DetectedWeightedExercise, value: string) {
+    setCustomWeights((prev) => ({ ...prev, [rule.key]: value }))
+
+    const numVal = parseFloat(value.replace(',', '.'))
+    if (Number.isNaN(numVal)) return
+    if (!rule.isBodyweightLoad && numVal <= 0) return
+
+    setRawText((prev) => {
+      const replaceExistingMod = new RegExp(
+        `(${rule.pattern.source})(?:\\s*(?:lastrad[ao]s?|asistid[ao]s?|con\\s+gomas?|goma\\s*el[aá]stica|\\([^)]*\\)|[^\\d+\\n-]{0,20}[+-]?\\s*\\d+(?:[.,]\\d+)?\\s*(?:kg|kilos?)))+`,
+        'i'
+      )
+      if (replaceExistingMod.test(prev)) {
+        if (numVal === 0 && rule.isBodyweightLoad) {
+          return prev.replace(replaceExistingMod, '$1')
+        }
+        return prev.replace(
+          replaceExistingMod,
+          rule.isBodyweightLoad
+            ? `$1 ${formatBodyweightDescriptor(numVal)}`
+            : `$1 con ${numVal} kg`
+        )
+      }
+      return prev
+    })
+  }
+
+  function buildEnrichedWorkoutData(baseText: string) {
+    let enrichedText = baseText.trim()
+    const finalWeights: Record<string, number> = extractWeightsFromText(enrichedText, weightedRules)
+    const addedNotes: string[] = []
+
+    for (const item of detectedWeights) {
+      const rawVal = customWeights[item.key]?.trim()
+      const numVal = rawVal ? parseFloat(rawVal.replace(',', '.')) : NaN
+
+      if (!Number.isNaN(numVal)) {
+        if (numVal === 0) {
+          delete finalWeights[item.key]
+          continue
+        }
+
+        finalWeights[item.key] = numVal
+        const replaceExistingMod = new RegExp(
+          `(${item.pattern.source})(?:\\s*(?:lastrad[ao]s?|asistid[ao]s?|con\\s+gomas?|goma\\s*el[aá]stica|\\([^)]*\\)|[^\\d+\\n-]{0,20}[+-]?\\s*\\d+(?:[.,]\\d+)?\\s*(?:kg|kilos?)))+`,
+          'i'
+        )
+        const insertNewMod = new RegExp(`(${item.pattern.source})`, 'i')
+
+        if (replaceExistingMod.test(enrichedText)) {
+          enrichedText = enrichedText.replace(
+            replaceExistingMod,
+            item.isBodyweightLoad
+              ? `$1 ${formatBodyweightDescriptor(numVal)}`
+              : `$1 con ${numVal} kg`
+          )
+        } else if (insertNewMod.test(enrichedText)) {
+          enrichedText = enrichedText.replace(
+            insertNewMod,
+            item.isBodyweightLoad
+              ? `$1 ${formatBodyweightDescriptor(numVal)}`
+              : `$1 (${numVal} kg)`
+          )
+        } else {
+          addedNotes.push(`${item.label}: ${numVal > 0 && item.isBodyweightLoad ? `+${numVal}` : numVal} kg`)
+        }
+      }
+    }
+
+    if (cardioSession.detected && cardioPaceOrTime.trim()) {
+      const cleanPace = cardioPaceOrTime.trim()
+      const isPaceFormat = /\/km|el\s*km|por\s*km/i.test(cleanPace)
+      addedNotes.push(isPaceFormat ? `ritmo medio ${cleanPace}` : `tiempo medio ${cleanPace}`)
+    }
+
+    if (addedNotes.length > 0) {
+      enrichedText = `${enrichedText} (${addedNotes.join(', ')})`
+    }
+
+    const newMaxRecords: string[] = []
+    for (const [key, kg] of Object.entries(finalWeights)) {
+      if (kg <= 0) continue
+      const prevMax = historicalMaxWeights[key] ?? 0
+      if (kg > prevMax) {
+        const label = weightedRules.find((r) => r.key === key)?.label ?? key
+        newMaxRecords.push(
+          prevMax > 0
+            ? `Máx. ${label}: ${kg} kg (antes ${prevMax} kg)`
+            : `Máx. ${label}: ${kg} kg`
+        )
+      }
+    }
+
+    return { enrichedText, finalWeights, newMaxRecords }
+  }
+
+  async function handleAnalyzeAndSave(skipPrompts = false) {
     if (isListening) stopListening()
 
     const trimmed = rawText.trim()
@@ -86,47 +482,68 @@ export function LogWorkoutPage() {
       return
     }
 
+    const unfilledWeights = detectedWeights.some(
+      (r) =>
+        !r.isBodyweightLoad &&
+        r.detectedKg === null &&
+        !(parseFloat((customWeights[r.key] || '').replace(',', '.')) > 0)
+    )
+    const unfilledCardio = cardioSession.detected && !effectiveCardioPace
+
+    if (!skipPrompts && (unfilledWeights || unfilledCardio)) {
+      setShowMissingPrompt(true)
+      showBanner('💡 Completa el peso o tiempo medio abajo para un cálculo exacto, o pulsa "Guardar igualmente".')
+      return
+    }
+
     setSaving(true)
     try {
       const prevLevel = rpgStats.level
       const prevUnlockedIds = new Set(achievements.filter((a) => a.unlocked).map((a) => a.id))
 
-      // 1. Llamada a la Edge Function analyze-workout en Supabase (Gemini)
+      const { enrichedText, finalWeights, newMaxRecords } = buildEnrichedWorkoutData(trimmed)
+
       let metrics
       const { data: aiData, error: aiError } = await supabase.functions.invoke('analyze-workout', {
         body: {
-          rawText: trimmed,
+          rawText: enrichedText,
           weightKg: profile?.weightKg ?? 75,
         },
       })
 
       if (!aiError && aiData && !aiData.error) {
         metrics = {
-          rawText: trimmed,
+          rawText: enrichedText,
           date: date || todayIso,
           kcal: aiData.kcal,
           tonnage: aiData.tonnage,
           burgers: aiData.burgers,
           beers: aiData.beers,
           muscles: aiData.muscles,
-          weights: {},
+          weights: finalWeights,
           repsMap: {},
           modalities: { G: 0, M: 0, W: 0 },
         }
       } else {
-        // Respaldo local automático si falla la red o la API
-        const matched = parseWorkoutText(trimmed)
+        const matched = parseWorkoutText(enrichedText)
         metrics = computeWorkoutMetrics({
-          rawText: trimmed,
+          rawText: enrichedText,
           date: date || todayIso,
           exercises: matched,
-          weights: {},
+          weights: finalWeights,
           repsMap: {},
           profile,
         })
       }
 
       const saved = await addWorkout(user.id, profile?.fullName || 'Atleta', metrics)
+
+      // Solo sincroniza como RM las cargas positivas (> 0 kg), nunca asistencias con goma (< 0 kg)
+      const positiveWeightsOnly = Object.fromEntries(
+        Object.entries(finalWeights).filter(([, kg]) => kg > 0)
+      )
+      const syncedCatalogRms = await syncWeightsToRms(user.id, enrichedText, positiveWeightsOnly)
+
       const allMyUpdated = [saved, ...myWorkouts]
       const gainedXp = calculateWorkoutXp(saved)
       const updatedStats = computeGamificationStats(allMyUpdated)
@@ -136,18 +553,30 @@ export function LogWorkoutPage() {
       const newPrs = detectNewPersonalRecords(saved, myWorkouts)
       const leveledUp = updatedStats.level > prevLevel
 
-      if (leveledUp || newPrs.length > 0 || newlyUnlocked.length > 0) {
+      if (
+        leveledUp ||
+        newPrs.length > 0 ||
+        newlyUnlocked.length > 0 ||
+        newMaxRecords.length > 0 ||
+        syncedCatalogRms.length > 0
+      ) {
         launchCelebrationConfetti()
       }
 
       const extras: string[] = []
       if (leveledUp) extras.push(`🎉 ¡SUBISTE AL NIVEL ${updatedStats.level} (${updatedStats.rank.title})!`)
+      if (syncedCatalogRms.length > 0) extras.push(`📚 ${syncedCatalogRms.join(' · ')}`)
+      else if (newMaxRecords.length > 0) extras.push(`💪 ${newMaxRecords.join(' · ')}`)
       if (newPrs.length > 0) extras.push(`🏆 ${newPrs.join(' · ')}`)
       if (newlyUnlocked.length > 0) {
         extras.push(`🏅 Medalla: ${newlyUnlocked.map((b) => `${b.icon} ${b.title}`).join(', ')}`)
       }
 
       setRawText('')
+      setCustomWeights({})
+      setCardioPaceOrTime('')
+      setShowMissingPrompt(false)
+
       showBanner(
         `✅ +${gainedXp} XP · ${saved.kcal} kcal` +
           (saved.tonnage > 0 ? ` · ${saved.tonnage.toLocaleString('es-ES')} kg movidos` : '') +
@@ -173,6 +602,10 @@ export function LogWorkoutPage() {
     ? (Object.entries(selectedWorkout.muscles) as [MuscleKey, MuscleIntensity][])
         .filter(([, lvl]) => lvl > 0)
         .sort((a, b) => b[1] - a[1])
+    : []
+
+  const selectedWeightsEntries = selectedWorkout
+    ? Object.entries((selectedWorkout.weights ?? {}) as Record<string, number>).filter(([, kg]) => kg !== 0)
     : []
 
   return (
@@ -235,7 +668,12 @@ export function LogWorkoutPage() {
               <button
                 key={preset.label}
                 type="button"
-                onClick={() => setRawText(preset.text)}
+                onClick={() => {
+                  setRawText(preset.text)
+                  setCustomWeights({})
+                  setCardioPaceOrTime('')
+                  setShowMissingPrompt(false)
+                }}
                 style={{
                   background: 'rgba(59,130,246,0.12)',
                   border: '1px solid rgba(59,130,246,0.35)',
@@ -252,7 +690,6 @@ export function LogWorkoutPage() {
             ))}
           </div>
 
-          {/* CABECERA DEL TEXTAREA CON BOTÓN DE VOZ SIEMPRE VISIBLE */}
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6, gap: 8 }}>
             <label style={{ marginBottom: 0 }}>Describe o dicta qué has entrenado</label>
             <button
@@ -305,7 +742,7 @@ export function LogWorkoutPage() {
                 fontWeight: 600,
               }}
             >
-              🔴 Escuchando en español... {interimText ? `"${interimText}"` : 'Habla ahora (ej: "Hoy hice 5 km a 5:30 el km" o "4x10 dominadas")'}
+              🔴 Escuchando en español... {interimText ? `"${interimText}"` : 'Habla ahora (ej: "4x8 dominadas con goma de 10 kg" o "100 Wall Balls")'}
             </div>
           )}
 
@@ -332,10 +769,158 @@ export function LogWorkoutPage() {
             onChange={(e) => setRawText(e.target.value)}
           />
 
+          {/* PANEL DINÁMICO: PREGUNTA Y PERMITE AJUSTAR PESOS, GOMA (-kg), LASTRE (+kg) Y TIEMPOS */}
+          {hasPendingQuestions && (
+            <div
+              style={{
+                marginTop: 10,
+                marginBottom: 12,
+                padding: '12px 14px',
+                borderRadius: 12,
+                background: 'rgba(249, 115, 22, 0.08)',
+                border: `1px solid ${showMissingPrompt ? '#f97316' : 'rgba(249, 115, 22, 0.35)'}`,
+              }}
+            >
+              <div style={{ fontSize: '0.82rem', fontWeight: 800, color: 'var(--accent)', marginBottom: 8 }}>
+                🎯 Detalles para afinar el cálculo y tu RM en la biblioteca:
+              </div>
+
+              {cardioSession.detected && (
+                <div style={{ marginBottom: detectedWeights.length > 0 ? 12 : 0 }}>
+                  <div style={{ fontSize: '0.8rem', color: 'var(--text)', marginBottom: 6, fontWeight: 600 }}>
+                    ⏱️ Tiempo o ritmo medio en <strong>{cardioSession.distanceLabel}</strong>:
+                  </div>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 6 }}>
+                    {PACE_PRESETS.map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setCardioPaceOrTime(preset)}
+                        style={{
+                          padding: '4px 9px',
+                          borderRadius: 8,
+                          fontSize: '0.76rem',
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                          border: '1px solid var(--border)',
+                          background: effectiveCardioPace === preset ? 'var(--accent)' : 'var(--surface-2)',
+                          color: effectiveCardioPace === preset ? '#fff' : 'var(--text)',
+                        }}
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+                  <input
+                    type="text"
+                    placeholder="Ej: 1:55 (tiempo total) o 4:15/km (ritmo medio)"
+                    value={cardioPaceOrTime || cardioSession.detectedPaceOrTime || ''}
+                    onChange={(e) => setCardioPaceOrTime(e.target.value)}
+                    style={{ marginBottom: 0, fontSize: '0.84rem' }}
+                  />
+                </div>
+              )}
+
+              {detectedWeights.map((rule) => {
+                const hasCustomOverride = Object.prototype.hasOwnProperty.call(customWeights, rule.key)
+                const currentVal = hasCustomOverride
+                  ? customWeights[rule.key]
+                  : rule.detectedKg !== null
+                    ? String(rule.detectedKg)
+                    : ''
+                const effectiveKg = currentVal !== '' ? parseFloat(currentVal) : null
+                const prevMax = historicalMaxWeights[rule.key] ?? 0
+                return (
+                  <div key={rule.key} style={{ marginTop: 8 }}>
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        flexWrap: 'wrap',
+                        gap: 4,
+                        marginBottom: 6,
+                      }}
+                    >
+                      <span style={{ fontSize: '0.8rem', color: 'var(--text)', fontWeight: 600 }}>
+                        🏋️ {rule.isBodyweightLoad ? 'Asistencia goma (-kg) / Lastre (+kg) en' : 'Peso usado en'}{' '}
+                        <strong>{rule.label}</strong>:
+                      </span>
+                      {prevMax > 0 && (
+                        <span style={{ fontSize: '0.74rem', color: 'var(--green)', fontWeight: 700 }}>
+                          🏆 RM / Máx: {rule.isBodyweightLoad ? `+${prevMax} kg` : `${prevMax} kg`}
+                        </span>
+                      )}
+                    </div>
+
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                      {rule.quickKg.map((kg) => {
+                        const active = effectiveKg === kg
+                        const isBandBtn = Boolean(rule.isBodyweightLoad && kg < 0)
+                        const btnText = formatSignedKg(kg, rule.isBodyweightLoad)
+                        return (
+                          <button
+                            key={kg}
+                            type="button"
+                            onClick={() => handleSelectExerciseWeight(rule, String(kg))}
+                            style={{
+                              padding: '4px 10px',
+                              borderRadius: 8,
+                              fontSize: '0.78rem',
+                              fontWeight: 800,
+                              cursor: 'pointer',
+                              border: '1px solid var(--border)',
+                              background: active
+                                ? isBandBtn
+                                  ? '#3b82f6'
+                                  : 'var(--accent)'
+                                : 'var(--surface-2)',
+                              color: active ? '#fff' : isBandBtn ? '#93c5fd' : 'var(--text)',
+                            }}
+                          >
+                            {btnText}
+                          </button>
+                        )
+                      })}
+                      <input
+                        type="number"
+                        step="0.5"
+                        placeholder={rule.isBodyweightLoad ? '-12 o +15' : 'Otro kg'}
+                        value={currentVal}
+                        onChange={(e) => handleSelectExerciseWeight(rule, e.target.value)}
+                        style={{ width: 96, marginBottom: 0, padding: '5px 8px', fontSize: '0.82rem' }}
+                      />
+                    </div>
+                  </div>
+                )
+              })}
+
+              {showMissingPrompt && (
+                <div style={{ marginTop: 10, textAlign: 'right' }}>
+                  <button
+                    type="button"
+                    onClick={() => handleAnalyzeAndSave(true)}
+                    disabled={saving}
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      color: 'var(--muted)',
+                      fontSize: '0.78rem',
+                      textDecoration: 'underline',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Guardar igualmente sin completar estos datos →
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
           <button
             type="button"
             className="btn-primary"
-            onClick={handleAnalyzeAndSave}
+            onClick={() => handleAnalyzeAndSave(false)}
             disabled={saving}
             style={{ width: '100%' }}
           >
@@ -374,6 +959,39 @@ export function LogWorkoutPage() {
                   {selectedWorkout.tonnage > 0 && (
                     <div style={{ fontSize: '0.82rem', color: 'var(--green)', fontWeight: 800, marginTop: 6 }}>
                       🏋️ Tonelaje total levantado: {selectedWorkout.tonnage.toLocaleString('es-ES')} kg
+                    </div>
+                  )}
+                  {selectedWeightsEntries.length > 0 && (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
+                      {selectedWeightsEntries.map(([k, kg]) => {
+                        const rule = weightedRules.find((r) => r.key === k)
+                        const label = rule?.label ?? k
+                        const allTimeMax = historicalMaxWeights[k] ?? 0
+                        const isBandAssist = kg < 0
+                        const prefix = rule?.isBodyweightLoad && kg > 0 ? '+' : ''
+                        return (
+                          <span
+                            key={k}
+                            style={{
+                              fontSize: '0.75rem',
+                              fontWeight: 700,
+                              padding: '3px 8px',
+                              borderRadius: 6,
+                              background: isBandAssist
+                                ? 'rgba(59, 130, 246, 0.16)'
+                                : 'rgba(34, 197, 94, 0.14)',
+                              border: isBandAssist
+                                ? '1px solid rgba(59, 130, 246, 0.4)'
+                                : '1px solid rgba(34, 197, 94, 0.35)',
+                              color: isBandAssist ? '#93c5fd' : '#86efac',
+                            }}
+                          >
+                            {isBandAssist
+                              ? `🪢 ${label}: ${kg} kg (Asistida con goma)`
+                              : `🏅 ${label}: ${prefix}${kg} kg${allTimeMax > 0 ? ` (RM / Máx: ${prefix}${allTimeMax} kg)` : ''}`}
+                          </span>
+                        )
+                      })}
                     </div>
                   )}
                 </div>
