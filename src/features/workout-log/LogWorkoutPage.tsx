@@ -12,25 +12,6 @@ import type { MuscleIntensity, MuscleKey, WorkoutSession } from '@/domain/types'
 import { BodyHeatmapSvg } from '@/components/charts/BodyHeatmapSvg'
 import { launchCelebrationConfetti } from '@/components/gamification/confetti'
 
-const PRESET_WODS = [
-  {
-    label: '+ Running 5K',
-    text: 'Hoy salí a correr 5 km con una media de 6 minutos el km',
-  },
-  {
-    label: '+ Calistenia',
-    text: 'Calistenia: 4x10 Dominadas pronas, 4x15 Fondos en paralelas, 3x20 Flexiones, 3x30s L-sit',
-  },
-  {
-    label: '+ WOD Metcon',
-    text: "AMRAP 18': 5 Power Clean con 60 kg, 10 Dumbbell Snatch con 20 kg, 15 Wall Balls con 9 kg, 200m Run",
-  },
-  {
-    label: '+ Simulacro Hyrox',
-    text: 'Simulacro Hyrox: 1000m Run, 50m Sled Push, 50m Sled Pull, 80m Burpees, 1000m Row, 200m Farmers Carry, 100m Sandbag Lunges, 100 Wall Balls',
-  },
-]
-
 interface WeightedExerciseRule {
   key: string
   label: string
@@ -412,7 +393,6 @@ export function LogWorkoutPage() {
   const todayIso = getIsoDaysAgo(0)
   const yesterdayIso = getIsoDaysAgo(1)
 
-  // Sin setTimeout: permanece visible hasta que el usuario pulse ✕ o guarde otro entreno
   function showBanner(msg: string) {
     setToastMsg(msg)
   }
@@ -779,7 +759,7 @@ export function LogWorkoutPage() {
       )}
 
       <div className="grid-2">
-        {/* COLUMNA IZQUIERDA: REGISTRO LIMPIO DE ENTRENAMIENTO */}
+        {/* COLUMNA IZQUIERDA: REGISTRO LIMPIO SIN EJEMPLOS */}
         <div className="card">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
             <h2>🏋️ Nuevo Entrenamiento</h2>
@@ -809,34 +789,6 @@ export function LogWorkoutPage() {
             >
               Ayer
             </button>
-          </div>
-
-          <label>Ejemplos (Running, Calistenia, WOD, Hyrox):</label>
-          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 14 }}>
-            {PRESET_WODS.map((preset) => (
-              <button
-                key={preset.label}
-                type="button"
-                onClick={() => {
-                  setRawText(preset.text)
-                  setCustomWeights({})
-                  setCardioPaceOrTime('')
-                  setShowMissingPrompt(false)
-                }}
-                style={{
-                  background: 'rgba(59,130,246,0.12)',
-                  border: '1px solid rgba(59,130,246,0.35)',
-                  color: '#2563eb',
-                  fontSize: '0.78rem',
-                  padding: '6px 10px',
-                  borderRadius: 8,
-                  cursor: 'pointer',
-                  fontWeight: 700,
-                }}
-              >
-                {preset.label}
-              </button>
-            ))}
           </div>
 
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6, gap: 8 }}>
@@ -1128,7 +1080,7 @@ export function LogWorkoutPage() {
                     )}
                   </div>
 
-                  {/* 2. FEEDBACK DEL ENTRENADOR (LO PRIMERO Y MÁS RELEVANTE) */}
+                  {/* 2. FEEDBACK DEL ENTRENADOR */}
                   {activeCoachFeedback && (
                     <div
                       style={{
