@@ -8,6 +8,32 @@ type PeriodFilter = 'week' | 'month' | 'year'
 
 const WEEKDAY_NAMES = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom']
 
+const EXERCISE_LABELS: Record<string, string> = {
+  pull_up: 'Dominadas (Lastre)',
+  dips: 'Fondos (Lastre)',
+  muscle_up: 'Muscle-Up (Lastre)',
+  wall_ball: 'Wall Ball',
+  kettlebell: 'Kettlebell',
+  dumbbell: 'Mancuerna / Dumbbell',
+  power_clean: 'Clean / Cargada',
+  snatch: 'Snatch / Arrancada',
+  thruster: 'Thruster',
+  squat: 'Sentadilla con peso',
+  deadlift: 'Peso muerto',
+  press: 'Press hombro / banca',
+  sled_push: 'Sled Push (Trineo)',
+  sled_pull: 'Sled Pull (Trineo)',
+  farmers_carry: 'Farmers Carry',
+  sandbag: 'Sandbag (Saco)',
+}
+
+function formatExerciseLabel(key: string): string {
+  if (EXERCISE_LABELS[key]) return EXERCISE_LABELS[key]
+  return key
+    .replace(/_/g, ' ')
+    .replace(/\b\w/g, (l) => l.toUpperCase())
+}
+
 export function AnalyticsPage() {
   const { user } = useAuthStore()
   const { workouts } = useWorkoutStore()
@@ -281,7 +307,7 @@ export function AnalyticsPage() {
   }, [myWorkouts])
 
   // ---------------------------------------------------------------------------
-  // 6. TONELAJE Y PICO RM
+  // 6. TONELAJE Y PICO RM (con respaldo de volumen cuando w.tonnage === 0)
   // ---------------------------------------------------------------------------
   const exerciseOptions = useMemo(() => {
     const set = new Set<string>()
@@ -297,11 +323,19 @@ export function AnalyticsPage() {
     return [...myWorkouts]
       .reverse()
       .map((w) => {
+        const entries = Object.entries(w.weights || {}).filter(([, kg]) => (kg ?? 0) > 0)
+
         if (selectedExercise === 'ALL') {
-          const vals = Object.values(w.weights || {})
-          const maxKg = vals.length > 0 ? Math.max(...vals) : 0
-          return { date: w.date.slice(5), tonnage: w.tonnage || 0, maxKg }
+          if (entries.length === 0 && (w.tonnage || 0) <= 0) return null
+          const maxKg = entries.length > 0 ? Math.max(...entries.map(([, kg]) => kg)) : 0
+          const fallbackTon = entries.reduce((sum, [ex, kg]) => {
+            const reps = w.repsMap?.[ex] || 15
+            return sum + kg * reps
+          }, 0)
+          const totalTon = (w.tonnage || 0) > 0 ? w.tonnage : Math.round(fallbackTon)
+          return { date: w.date.slice(5), tonnage: totalTon, maxKg }
         }
+
         const kg = w.weights?.[selectedExercise] ?? 0
         if (kg > 0) {
           const reps = w.repsMap?.[selectedExercise] || 15
@@ -309,7 +343,7 @@ export function AnalyticsPage() {
         }
         return null
       })
-      .filter((s): s is { date: string; tonnage: number; maxKg: number } => Boolean(s && s.tonnage > 0))
+      .filter((s): s is { date: string; tonnage: number; maxKg: number } => Boolean(s && (s.tonnage > 0 || s.maxKg > 0)))
       .slice(-6)
   }, [myWorkouts, selectedExercise])
 
@@ -694,7 +728,7 @@ export function AnalyticsPage() {
               <option value="ALL">Todos los ejercicios con carga</option>
               {exerciseOptions.map((ex) => (
                 <option key={ex} value={ex}>
-                  {ex}
+                  {formatExerciseLabel(ex)}
                 </option>
               ))}
             </select>
