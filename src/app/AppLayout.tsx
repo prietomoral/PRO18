@@ -4,6 +4,7 @@ import { supabase } from '@/data/supabase'
 import { useAuthStore } from '@/features/auth/useAuthStore'
 import { useWorkoutStore } from '@/features/workout-log/useWorkoutStore'
 import { computeGamificationStats } from '@/domain/gamification'
+import { Footer } from '@/components/layout/Footer'
 
 const NAV_ITEMS = [
   { to: '/registrar', icon: '⚡', label: 'Entrenar' },
@@ -108,24 +109,7 @@ export function AppLayout() {
         <Outlet />
       </main>
 
-      <footer
-        style={{
-          marginTop: 40,
-          padding: '18px 16px 28px',
-          borderTop: '1px solid var(--border)',
-          textAlign: 'center',
-          fontSize: '0.78rem',
-          color: 'var(--muted)',
-          lineHeight: 1.5,
-        }}
-      >
-        Idea original y Diseño didáctico: <strong style={{ color: 'var(--text)' }}>Jorge Centeno Blanco</strong>{' '}
-        | Desarrollo y Programación (asistida por IA Gemini):{' '}
-        <strong style={{ color: 'var(--text)' }}>Luis Javier Prieto Moral</strong> —{' '}
-        <span style={{ color: 'var(--accent)', fontWeight: 700 }}>
-          Diciembre 2026
-        </span>
-      </footer>
+      <Footer />
     </div>
   )
 }
