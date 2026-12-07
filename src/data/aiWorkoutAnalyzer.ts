@@ -1,11 +1,18 @@
 import type {
+  Modality,
   ModalityBreakdown,
   MuscleIntensity,
   MuscleKey,
   ParsedExercise,
+  RunningData,
   UserProfile,
 } from '@/domain/types'
-import { getProfileMetabolicFactor, parseWorkoutText } from '@/domain/workoutCalculator'
+import {
+  formatPaceFromSec,
+  formatSecondsToClock,
+  parseRunningSession,
+  parseWorkoutText,
+} from '@/domain/workoutCalculator'
 
 export interface AiAnalyzedWorkout {
   summaryTitle: string
@@ -15,6 +22,7 @@ export interface AiAnalyzedWorkout {
     tonnage: number
     modalities: ModalityBreakdown
     muscles: Partial<Record<MuscleKey, MuscleIntensity>>
+    runningData?: RunningData | null
     coachInsight?: string
   }
   usedRealAi: boolean
@@ -33,6 +41,7 @@ export async function analyzeWorkoutWithAI(
   const weightKg = profile?.weightKg ?? 75
   const sex = profile?.sex ?? 'male'
   const level = profile?.experienceLevel ?? 'intermediate'
+  const localRunInfo = parseRunningSession(rawText, profile)
 
   const prompt = `Eres un entrenador experto en Cross Training, Hyrox, Calistenia y Running.
 Analiza el siguiente entrenamiento escrito por el atleta y devuelve ÚNICAMENTE un objeto JSON válido (sin markdown, sin bloques \`\`\`json).
@@ -46,22 +55,23 @@ Texto del entrenamiento:
 """${rawText}"""
 
 Reglas de cálculo fisiológico:
-1. Si es RUNNING (ej: "5km a 6 min/km"): calcula el tiempo total (distancia * ritmo), las calorías reales usando ~1.03 kcal * pesoKg * km (ajustado ligeramente por intensidad del ritmo) y activa principalmente "calves": 3, "quads": 2, "hamstrings": 2, "glutes": 2, "core": 1. Modalidad "M".
+1. Si es RUNNING (ej: "5km a 6 min/km", "10K en 45:30", "series de carrera"): calcula el tiempo total (distancia * ritmo), las calorías reales usando ~1.03 kcal * pesoKg * km (ajustado por intensidad del ritmo y desnivel) y activa principalmente "calves": 3, "quads": 2, "hamstrings": 2, "glutes": 2, "core": 1. Modalidad "R".
 2. Si es CALISTENIA (ej: dominadas, fondos/dips, flexiones, muscle-ups, pino/HSPU, L-sit, pistol squats, abdominales): cuenta series x repeticiones reales, estima el gasto energético según volumen y peso corporal, activa los músculos específicos con intensidad 1 (bajo), 2 (medio) o 3 (alto). Modalidad "G". Si el texto no menciona lastre/chaleco, "weighted" debe ser false.
-3. Si hay ejercicios con CARGA EXTERNA (barra, mancuernas, kettlebell, trineo, wall ball, sacos o calistenia lastrada): marca "weighted": true en esos ejercicios para que la app pueda confirmar los kilos si el usuario no los escribió, o extrae el peso en kg si ya aparece en el texto (ej: "con 60kg").
-4. Solo usa estas claves exactas en "muscles": "chest", "shoulders", "arms", "core", "quads", "calves", "back", "lowerback", "glutes", "hamstrings". Valores enteros: 1, 2 o 3.
+3. Si hay ejercicios con CARGA EXTERNA (barra, mancuernas, kettlebell, trineo, wall ball, sacos o calistenia lastrada): marca "weighted": true en esos ejercicios para que la app pueda confirmar los kilos si el usuario no los escribió, o extrae el peso en kg si ya aparece en el texto (ej: "con 60kg"). Modalidad "W".
+4. Si es cardio en máquina (remo, bici, ski erg, comba): Modalidad "M".
+5. Solo usa estas claves exactas en "muscles": "chest", "shoulders", "arms", "core", "quads", "calves", "back", "lowerback", "glutes", "hamstrings". Valores enteros: 1, 2 o 3.
 
 Devuelve exactamente esta estructura JSON:
 {
   "summaryTitle": "Resumen limpio y claro de la sesión en español",
   "coachInsight": "Frase breve (máx 120 caracteres) con feedback técnico o fisiológico de la sesión",
   "kcal": 380,
-  "modalities": { "M": 1, "W": 0, "G": 0 },
+  "modalities": { "M": 0, "W": 0, "G": 0, "R": 1 },
   "muscles": { "calves": 3, "quads": 2, "hamstrings": 2 },
   "exercises": [
     {
       "name": "Nombre estandarizado del ejercicio",
-      "modality": "M",
+      "modality": "R",
       "estReps": 1,
       "weighted": false,
       "detectedWeightKg": 0,
@@ -100,9 +110,9 @@ Devuelve exactamente esta estructura JSON:
       ? parsed.exercises.map((ex: Record<string, unknown>) => ({
           name: String(ex.name || 'Ejercicio'),
           keys: [],
-          modality: (['M', 'W', 'G'].includes(String(ex.modality))
+          modality: (['M', 'W', 'G', 'R'].includes(String(ex.modality))
             ? String(ex.modality)
-            : 'M') as 'M' | 'W' | 'G',
+            : 'M') as Modality,
           defaultReps: Number(ex.estReps) || 15,
           estReps: Number(ex.estReps) || 15,
           weighted: Boolean(ex.weighted),
@@ -111,6 +121,23 @@ Devuelve exactamente esta estructura JSON:
           muscles: (ex.muscles as Partial<Record<MuscleKey, MuscleIntensity>>) || { core: 2 },
         }))
       : []
+
+    const hasRunModality =
+      Number(parsed.modalities?.R) > 0 ||
+      exercises.some((ex) => ex.modality === 'R') ||
+      Boolean(localRunInfo)
+
+    const runningData: RunningData | null = localRunInfo
+      ? {
+          distanceKm: localRunInfo.distanceKm,
+          durationSec: localRunInfo.durationSec,
+          paceSecPerKm: localRunInfo.paceSecPerKm,
+          paceFormatted: localRunInfo.paceFormatted,
+          durationFormatted: localRunInfo.durationFormatted,
+          elevationGainM: localRunInfo.elevationGainM,
+          runType: localRunInfo.runType,
+        }
+      : null
 
     return {
       summaryTitle: String(parsed.summaryTitle || rawText),
@@ -122,8 +149,10 @@ Devuelve exactamente esta estructura JSON:
           M: Number(parsed.modalities?.M) || 0,
           W: Number(parsed.modalities?.W) || 0,
           G: Number(parsed.modalities?.G) || 0,
+          R: Number(parsed.modalities?.R) || (hasRunModality ? 1 : 0),
         },
         muscles: parsed.muscles || {},
+        runningData,
         coachInsight: parsed.coachInsight ? String(parsed.coachInsight) : undefined,
       },
       usedRealAi: true,
@@ -138,50 +167,46 @@ function runLocalFallback(
   rawText: string,
   profile: UserProfile | null
 ): AiAnalyzedWorkout {
-  const lower = rawText.toLowerCase()
-  const factor = getProfileMetabolicFactor(profile)
-  const weightKg = profile?.weightKg ?? 75
+  const runInfo = parseRunningSession(rawText, profile)
 
-  // Detección inteligente local para Running (ej: "5km" o "5 km" y ritmo "6 min/km" o "6:00")
-  const kmMatch = lower.match(/(\d+(?:[.,]\d+)?)\s*km\b/)
-  const paceMatch = lower.match(/(\d{1,2})(?::(\d{2}))?\s*(?:min(?:uto|utos)?\s*(?:\/|el|por)?\s*km|\/km)/)
-
-  if (kmMatch) {
-    const km = parseFloat(kmMatch[1].replace(',', '.'))
-    const paceMin = paceMatch
-      ? parseInt(paceMatch[1], 10) + (paceMatch[2] ? parseInt(paceMatch[2], 10) / 60 : 0)
-      : 5.5
-    const durationMin = Math.round(km * paceMin)
-    // Fórmula fisiológica carrera: ~1.03 kcal * peso * km ajustado por ritmo
-    const paceIntensity = paceMin <= 4.5 ? 1.12 : paceMin <= 5.5 ? 1.04 : 0.96
-    const kcal = Math.round(km * weightKg * 1.03 * paceIntensity * (factor / (weightKg / 75)))
+  if (runInfo) {
+    const runningData: RunningData = {
+      distanceKm: runInfo.distanceKm,
+      durationSec: runInfo.durationSec,
+      paceSecPerKm: runInfo.paceSecPerKm,
+      paceFormatted: formatPaceFromSec(runInfo.paceSecPerKm),
+      durationFormatted: formatSecondsToClock(runInfo.durationSec),
+      elevationGainM: runInfo.elevationGainM,
+      runType: runInfo.runType,
+    }
 
     return {
-      summaryTitle: `Carrera ${km} km · Ritmo ${paceMin.toFixed(1)} min/km (~${durationMin} min)`,
+      summaryTitle: `Carrera ${runInfo.distanceKm} km · Ritmo ${runningData.paceFormatted} (${runningData.durationFormatted})`,
       exercises: [
         {
-          name: `Running ${km} km`,
+          name: `Running ${runInfo.distanceKm} km`,
           keys: ['run'],
-          modality: 'M',
+          modality: 'R',
           defaultReps: 1,
           estReps: 1,
           weighted: false,
-          kcalBase: kcal,
+          kcalBase: runInfo.kcal,
           muscles: { calves: 3, quads: 2, hamstrings: 2, glutes: 2, core: 1 },
         },
       ],
       directMetrics: {
-        kcal,
+        kcal: runInfo.kcal,
         tonnage: 0,
-        modalities: { M: 1, W: 0, G: 0 },
+        modalities: { M: 0, W: 0, G: 0, R: 1 },
         muscles: {
-          calves: km >= 8 ? 3 : 2,
-          quads: 2,
+          calves: runInfo.distanceKm >= 8 ? 3 : 2,
+          quads: runInfo.distanceKm >= 12 ? 3 : 2,
           hamstrings: 2,
           glutes: 2,
           core: 1,
         },
-        coachInsight: `Rodaje de ${km} km completado en ~${durationMin} min a ${paceMin.toFixed(1)} min/km.`,
+        runningData,
+        coachInsight: `Rodaje de ${runInfo.distanceKm} km completado en ${runningData.durationFormatted} a ${runningData.paceFormatted}.`,
       },
       usedRealAi: false,
     }

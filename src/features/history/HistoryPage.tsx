@@ -1,7 +1,9 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuthStore } from '@/features/auth/useAuthStore'
 import { useWorkoutStore } from '@/features/workout-log/useWorkoutStore'
+import { useExercisesStore } from '@/features/exercises/useExercisesStore'
+import { formatSecondsToClock } from '@/domain/workoutCalculator'
 import type { WorkoutSession } from '@/domain/types'
 
 const EXERCISE_LABELS: Record<string, string> = {
@@ -33,6 +35,7 @@ function formatExerciseLabel(key: string): string {
 function detectDisciplineBadge(w: WorkoutSession): { label: string; color: string; bg: string } {
   const txt = w.rawText.toLowerCase()
   const hasWeights = Object.values(w.weights || {}).some((kg) => kg > 0) || (w.tonnage || 0) > 0
+  const hasRunData = Boolean(w.runningData && w.runningData.distanceKm > 0) || (w.modalities?.R ?? 0) > 0
 
   if (/hyrox|sled\s*push|sled\s*pull|farmers?\s*carry|sandbag/i.test(txt)) {
     return { label: '🔥 Hyrox', color: '#ea580c', bg: 'rgba(249, 115, 22, 0.14)' }
@@ -40,10 +43,21 @@ function detectDisciplineBadge(w: WorkoutSession): { label: string; color: strin
   if (/amrap|emom|for\s*time|wod|metcon|wall\s*balls?|thrusters?|snatch|clean|burpees?/i.test(txt)) {
     return { label: '⚡ Cross Training', color: '#f97316', bg: 'rgba(249, 115, 22, 0.14)' }
   }
-  if (/calistenia|dominadas?|pull\s*ups?|fondos?|dips?|muscle\s*ups?|flexiones|push\s*ups?|l-sit|handstand|pino/i.test(txt) && !hasWeights) {
+  if (
+    /calistenia|dominadas?|pull\s*ups?|fondos?|dips?|muscle\s*ups?|flexiones|push\s*ups?|l-sit|handstand|pino|colgado\s*(?:en|de)\s*(?:la\s*)?barra|dead\s*hang|plancha|plank|hollow/i.test(
+      txt
+    ) &&
+    !hasWeights &&
+    !hasRunData
+  ) {
     return { label: '🤸 Calistenia', color: '#16a34a', bg: 'rgba(34, 197, 94, 0.14)' }
   }
-  if (/\b(run|running|correr|corriendo|carrera|trote|series|km)\b/i.test(txt) && !hasWeights) {
+  if (
+    (hasRunData ||
+      /\b(run|running|correr|corriendo|carrera|trote|rodaje|marat[oó]n|fartlek)\b/i.test(txt) ||
+      /\b\d+(?:[.,]\d+)?\s*(?:km|k)\b/i.test(txt)) &&
+    !hasWeights
+  ) {
     return { label: '🏃 Running', color: '#2563eb', bg: 'rgba(59, 130, 246, 0.14)' }
   }
   if (hasWeights || /sentadilla|squat|peso\s*muerto|deadlift|press/i.test(txt)) {
@@ -56,13 +70,20 @@ export function HistoryPage() {
   const navigate = useNavigate()
   const { user } = useAuthStore()
   const { workouts, setSelectedWorkout, deleteWorkout } = useWorkoutStore()
+  const { exercises, userRms, fetchCatalogAndRms } = useExercisesStore()
   const [search, setSearch] = useState('')
   const [activeTab, setActiveTab] = useState<'sessions' | 'prs'>('sessions')
   const [expandedId, setExpandedId] = useState<string | null>(null)
 
+  useEffect(() => {
+    if (user?.id && exercises.length === 0) {
+      fetchCatalogAndRms(user.id)
+    }
+  }, [user?.id, exercises.length, fetchCatalogAndRms])
+
   const myWorkouts = workouts.filter((w) => w.userId === user?.id)
 
-  // Calcular Récords Personales (PRs) de carga máxima por ejercicio
+  // Récords Personales (PRs) de carga máxima por ejercicio
   const prs: Record<string, { weight: number; date: string }> = {}
   myWorkouts.forEach((w) => {
     Object.entries(w.weights || {}).forEach(([exName, kg]) => {
@@ -72,6 +93,23 @@ export function HistoryPage() {
     })
   })
   const prEntries = Object.entries(prs).sort((a, b) => b[1].weight - a[1].weight)
+
+  // Mejores marcas de tiempo en Running (desde user_exercise_rms)
+  const runningPrEntries = Object.values(userRms)
+    .filter((rm) => rm.bestTimeSec && rm.bestTimeSec > 0)
+    .map((rm) => {
+      const ex = exercises.find((e) => e.id === rm.exerciseId)
+      return {
+        id: rm.id,
+        name: ex?.name ?? 'Carrera',
+        bestTimeSec: rm.bestTimeSec!,
+        notes: rm.notes,
+        date: rm.updatedAt ? rm.updatedAt.split('T')[0] : '',
+      }
+    })
+    .sort((a, b) => a.bestTimeSec - b.bestTimeSec)
+
+  const totalPrCount = prEntries.length + runningPrEntries.length
 
   const filteredWorkouts = myWorkouts.filter(
     (w) =>
@@ -142,7 +180,7 @@ export function HistoryPage() {
             color: activeTab === 'prs' ? '#fff' : 'var(--muted)',
           }}
         >
-          🏅 Récords PRs ({prEntries.length})
+          🏅 Récords PRs ({totalPrCount})
         </button>
       </div>
 
@@ -171,9 +209,10 @@ export function HistoryPage() {
               {filteredWorkouts.map((w) => {
                 const isExpanded = expandedId === w.id
                 const badge = detectDisciplineBadge(w)
+                const runData = w.runningData
                 const weightTags = Object.entries(w.weights || {})
                   .filter(([, kg]) => kg !== 0)
-                  .map(([name, kg]) => `${formatExerciseLabel(name)}: ${kg > 0 ? kg : kg} kg`)
+                  .map(([name, kg]) => `${formatExerciseLabel(name)}: ${kg > 0 ? `+${kg}` : kg} kg`)
 
                 const effectiveTonnage =
                   (w.tonnage || 0) > 0
@@ -223,6 +262,11 @@ export function HistoryPage() {
                         >
                           {badge.label}
                         </span>
+                        {runData && runData.distanceKm > 0 && (
+                          <span style={{ fontSize: '0.76rem', fontWeight: 700, color: '#2563eb' }}>
+                            {runData.distanceKm} km · {runData.paceFormatted}
+                          </span>
+                        )}
                       </div>
 
                       <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
@@ -261,6 +305,21 @@ export function HistoryPage() {
                           >
                             🍔 {w.burgers.toFixed(1)} · 🍺 {w.beers.toFixed(1)}
                           </span>
+
+                          {runData && runData.distanceKm > 0 && (
+                            <span
+                              style={{
+                                fontSize: '0.75rem',
+                                fontWeight: 800,
+                                color: '#2563eb',
+                                background: 'rgba(59, 130, 246, 0.12)',
+                                padding: '4px 8px',
+                                borderRadius: 6,
+                              }}
+                            >
+                              🏃 {runData.distanceKm} km · ⏱️ {runData.durationFormatted} · ⚡ {runData.paceFormatted}
+                            </span>
+                          )}
 
                           {effectiveTonnage > 0 && (
                             <span
@@ -333,12 +392,40 @@ export function HistoryPage() {
         <div className="card">
           <h2 style={{ marginBottom: 14 }}>🏅 Récords Personales (PRs)</h2>
 
-          {prEntries.length === 0 ? (
+          {totalPrCount === 0 ? (
             <div style={{ color: 'var(--muted)', padding: '28px 10px', textAlign: 'center', fontSize: '0.9rem' }}>
-              Cuando registres ejercicios con carga externa (barra, mancuernas, trineo, kettlebell...), aquí aparecerán automáticamente tus marcas máximas.
+              Cuando registres ejercicios con carga externa (barra, mancuernas, trineo, kettlebell...) o carreras de 1K/5K/10K/21K, aquí aparecerán automáticamente tus marcas máximas.
             </div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {runningPrEntries.map((rpr) => (
+                <div
+                  key={rpr.id}
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    background: 'var(--surface-2)',
+                    border: '1px solid rgba(59, 130, 246, 0.35)',
+                    borderRadius: 12,
+                    padding: '12px 16px',
+                  }}
+                >
+                  <div>
+                    <div style={{ fontWeight: 800, fontSize: '0.95rem' }}>
+                      🏃 {rpr.name}
+                    </div>
+                    <div style={{ fontSize: '0.76rem', color: 'var(--muted)' }}>
+                      {rpr.notes ? `${rpr.notes} · ` : ''}
+                      {rpr.date ? `Actualizado el ${rpr.date}` : ''}
+                    </div>
+                  </div>
+                  <div style={{ fontSize: '1.15rem', fontWeight: 900, color: '#2563eb' }}>
+                    {formatSecondsToClock(rpr.bestTimeSec)}
+                  </div>
+                </div>
+              ))}
+
               {prEntries.map(([exName, info]) => (
                 <div
                   key={exName}
@@ -354,7 +441,7 @@ export function HistoryPage() {
                 >
                   <div>
                     <div style={{ fontWeight: 800, fontSize: '0.95rem' }}>
-                      {formatExerciseLabel(exName)}
+                      🏋️ {formatExerciseLabel(exName)}
                     </div>
                     <div style={{ fontSize: '0.76rem', color: 'var(--muted)' }}>
                       Conseguido el {info.date}

@@ -2,10 +2,22 @@ import { useEffect, useMemo, useState } from 'react'
 import { useAuthStore } from '@/features/auth/useAuthStore'
 import { useExercisesStore, type CatalogExercise } from './useExercisesStore'
 import { MUSCLE_NAMES } from '@/domain/exercises'
+import { formatSecondsToClock } from '@/domain/workoutCalculator'
 import type { Modality, MuscleIntensity, MuscleKey } from '@/domain/types'
 
-const DEFAULT_CATEGORIES = ['Todas', 'CrossFit', 'Calistenia', 'Halterofilia', 'Hyrox / Cardio']
+const DEFAULT_CATEGORIES = ['Todas', 'Running', 'CrossFit', 'Calistenia', 'Halterofilia', 'Hyrox / Cardio']
 const ALL_MUSCLES = Object.keys(MUSCLE_NAMES) as MuscleKey[]
+
+function parseClockToSeconds(raw: string): number | null {
+  const clean = raw.trim()
+  if (!clean) return null
+  const parts = clean.split(':').map((p) => parseInt(p.trim(), 10))
+  if (parts.some((n) => Number.isNaN(n) || n < 0)) return null
+  if (parts.length === 2) return parts[0] * 60 + parts[1]
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2]
+  if (parts.length === 1 && parts[0] > 0) return parts[0] * 60
+  return null
+}
 
 export function ExercisesCatalogPage() {
   const { user } = useAuthStore()
@@ -17,18 +29,19 @@ export function ExercisesCatalogPage() {
   const [showCreateForm, setShowCreateForm] = useState(false)
   const [banner, setBanner] = useState<string | null>(null)
 
-  // Edición rápida de RM
+  // Edición rápida de RM / Mejor Tiempo
   const [editingRmId, setEditingRmId] = useState<string | null>(null)
   const [rmWeight, setRmWeight] = useState('')
   const [rmReps, setRmReps] = useState('')
+  const [rmTimeClock, setRmTimeClock] = useState('')
   const [rmNotes, setRmNotes] = useState('')
   const [savingRm, setSavingRm] = useState(false)
 
   // Formulario nuevo ejercicio / modalidad
   const [newName, setNewName] = useState('')
-  const [newCategory, setNewCategory] = useState('CrossFit')
+  const [newCategory, setNewCategory] = useState('Running')
   const [customCategory, setCustomCategory] = useState('')
-  const [newModality, setNewModality] = useState<Modality>('W')
+  const [newModality, setNewModality] = useState<Modality>('R')
   const [newSynonyms, setNewSynonyms] = useState('')
   const [newRxMale, setNewRxMale] = useState('')
   const [newRxFemale, setNewRxFemale] = useState('')
@@ -72,6 +85,7 @@ export function ExercisesCatalogPage() {
     setEditingRmId(ex.id)
     setRmWeight(current?.maxWeightKg != null ? String(current.maxWeightKg) : '')
     setRmReps(current?.maxReps != null ? String(current.maxReps) : '')
+    setRmTimeClock(current?.bestTimeSec != null ? formatSecondsToClock(current.bestTimeSec) : '')
     setRmNotes(current?.notes ?? '')
   }
 
@@ -81,17 +95,20 @@ export function ExercisesCatalogPage() {
     try {
       const weightVal = rmWeight.trim() ? parseFloat(rmWeight.replace(',', '.')) : null
       const repsVal = rmReps.trim() ? parseInt(rmReps, 10) : null
+      const timeSecVal = parseClockToSeconds(rmTimeClock)
+
       await upsertUserRm({
         userId: user.id,
         exerciseId,
         maxWeightKg: weightVal && !Number.isNaN(weightVal) ? weightVal : null,
         maxReps: repsVal && !Number.isNaN(repsVal) ? repsVal : null,
+        bestTimeSec: timeSecVal,
         notes: rmNotes.trim() || null,
       })
       setEditingRmId(null)
-      notify('✅ RM actualizado en Supabase')
+      notify('✅ Marca personal actualizada en Supabase')
     } catch (err) {
-      notify(`⚠️ ${err instanceof Error ? err.message : 'Error guardando RM'}`)
+      notify(`⚠️ ${err instanceof Error ? err.message : 'Error guardando marca'}`)
     } finally {
       setSavingRm(false)
     }
@@ -175,9 +192,9 @@ export function ExercisesCatalogPage() {
           }}
         >
           <div>
-            <h2 style={{ marginBottom: 4 }}>📚 Biblioteca de Ejercicios & RMs</h2>
+            <h2 style={{ marginBottom: 4 }}>📚 Biblioteca de Ejercicios, Running & RMs</h2>
             <p style={{ color: 'var(--muted)', fontSize: '0.86rem', margin: 0 }}>
-              Consulta pesos RX/Scaled, progresiones y guarda tus máximos (RM) para calcular porcentajes y detectar marcas automáticamente al entrenar.
+              Consulta pesos RX/Scaled, distancias de Running y guarda tus máximos (RM o mejor tiempo) para detectar récords automáticamente al entrenar.
             </p>
           </div>
           <button
@@ -201,21 +218,29 @@ export function ExercisesCatalogPage() {
               marginBottom: 16,
             }}
           >
-            <h3 style={{ marginBottom: 12, fontSize: '1rem' }}>➕ Registrar nuevo movimiento o modalidad</h3>
+            <h3 style={{ marginBottom: 12, fontSize: '1rem' }}>➕ Registrar nuevo movimiento o distancia</h3>
 
             <div className="grid-2">
               <div>
-                <label>Nombre del ejercicio *</label>
+                <label>Nombre del ejercicio o distancia *</label>
                 <input
                   type="text"
                   required
-                  placeholder="Ej: Front Squat, L-Sit, Clean & Jerk..."
+                  placeholder="Ej: Running 15K, Trail 20K, Front Squat..."
                   value={newName}
                   onChange={(e) => setNewName(e.target.value)}
                 />
 
                 <label>Modalidad / Disciplina</label>
-                <select value={newCategory} onChange={(e) => setNewCategory(e.target.value)}>
+                <select
+                  value={newCategory}
+                  onChange={(e) => {
+                    const val = e.target.value
+                    setNewCategory(val)
+                    if (val === 'Running') setNewModality('R')
+                  }}
+                >
+                  <option value="Running">Running</option>
                   <option value="CrossFit">CrossFit</option>
                   <option value="Calistenia">Calistenia</option>
                   <option value="Halterofilia">Halterofilia</option>
@@ -227,7 +252,7 @@ export function ExercisesCatalogPage() {
                   <input
                     type="text"
                     required
-                    placeholder="Nombre de la nueva modalidad (ej: Powerlifting, Kettlebell Sport)"
+                    placeholder="Nombre de la nueva modalidad (ej: Trail Running, Kettlebell Sport)"
                     value={customCategory}
                     onChange={(e) => setCustomCategory(e.target.value)}
                   />
@@ -235,50 +260,55 @@ export function ExercisesCatalogPage() {
 
                 <label>Tipo de estímulo</label>
                 <select value={newModality} onChange={(e) => setNewModality(e.target.value as Modality)}>
+                  <option value="R">R · Running / Carrera</option>
                   <option value="W">W · Carga externa / Pesas</option>
                   <option value="G">G · Gimnástico / Peso corporal</option>
-                  <option value="M">M · Metabólico / Cardio</option>
+                  <option value="M">M · Metabólico / Cardio ergómetro</option>
                 </select>
 
                 <label>Sinónimos para voz y texto (separados por comas)</label>
                 <input
                   type="text"
-                  placeholder="Ej: sentadilla frontal, front squats"
+                  placeholder="Ej: 15k, 15 km, quince kilometros"
                   value={newSynonyms}
                   onChange={(e) => setNewSynonyms(e.target.value)}
                 />
               </div>
 
               <div>
-                <label>Pesos estándar de referencia (opcional, en kg)</label>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 8 }}>
-                  <input
-                    type="number"
-                    step="0.5"
-                    placeholder="RX Hombre"
-                    value={newRxMale}
-                    onChange={(e) => setNewRxMale(e.target.value)}
-                  />
-                  <input
-                    type="number"
-                    step="0.5"
-                    placeholder="RX Mujer"
-                    value={newRxFemale}
-                    onChange={(e) => setNewRxFemale(e.target.value)}
-                  />
-                  <input
-                    type="number"
-                    step="0.5"
-                    placeholder="Scaled"
-                    value={newScaled}
-                    onChange={(e) => setNewScaled(e.target.value)}
-                  />
-                </div>
+                {newModality !== 'R' && (
+                  <>
+                    <label>Pesos estándar de referencia (opcional, en kg)</label>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 8 }}>
+                      <input
+                        type="number"
+                        step="0.5"
+                        placeholder="RX Hombre"
+                        value={newRxMale}
+                        onChange={(e) => setNewRxMale(e.target.value)}
+                      />
+                      <input
+                        type="number"
+                        step="0.5"
+                        placeholder="RX Mujer"
+                        value={newRxFemale}
+                        onChange={(e) => setNewRxFemale(e.target.value)}
+                      />
+                      <input
+                        type="number"
+                        step="0.5"
+                        placeholder="Scaled"
+                        value={newScaled}
+                        onChange={(e) => setNewScaled(e.target.value)}
+                      />
+                    </div>
+                  </>
+                )}
 
-                <label>Adaptaciones / Progresiones (separadas por comas)</label>
+                <label>Adaptaciones / Equivalencias (separadas por comas)</label>
                 <input
                   type="text"
-                  placeholder="Ej: Con goma, Negativas, Estrictas, Lastradas"
+                  placeholder="Ej: Rodaje suave, Remo equivalente, Con goma..."
                   value={newAdaptations}
                   onChange={(e) => setNewAdaptations(e.target.value)}
                 />
@@ -286,7 +316,7 @@ export function ExercisesCatalogPage() {
                 <label>Descripción técnica breve</label>
                 <input
                   type="text"
-                  placeholder="Puntos clave de ejecución..."
+                  placeholder="Puntos clave de ejecución o ritmo..."
                   value={newDescription}
                   onChange={(e) => setNewDescription(e.target.value)}
                 />
@@ -336,7 +366,7 @@ export function ExercisesCatalogPage() {
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
           <input
             type="text"
-            placeholder="🔍 Buscar ejercicio, sinónimo o adaptación (ej: dominadas, wall ball, goma...)"
+            placeholder="🔍 Buscar ejercicio, distancia (5K, 10K...), sinónimo o adaptación..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             style={{ flex: 1, minWidth: 240, marginBottom: 0 }}
@@ -346,7 +376,7 @@ export function ExercisesCatalogPage() {
             className={`chip-btn ${onlyWithRm ? 'active' : ''}`}
             onClick={() => setOnlyWithRm((v) => !v)}
           >
-            🏆 Solo con mi RM ({Object.keys(userRms).length})
+            🏆 Solo con mi marca ({Object.keys(userRms).length})
           </button>
         </div>
 
@@ -358,7 +388,7 @@ export function ExercisesCatalogPage() {
               className={`chip-btn ${selectedCategory === cat ? 'active' : ''}`}
               onClick={() => setSelectedCategory(cat)}
             >
-              {cat}
+              {cat === 'Running' ? '🏃 Running' : cat}
             </button>
           ))}
         </div>
@@ -374,7 +404,9 @@ export function ExercisesCatalogPage() {
           {filteredExercises.map((ex) => {
             const rm = userRms[ex.id]
             const isEditing = editingRmId === ex.id
+            const isRunning = ex.modality === 'R' || ex.category.toLowerCase() === 'running'
             const muscleEntries = Object.entries(ex.muscles) as [MuscleKey, MuscleIntensity][]
+            const hasAnyRecord = Boolean(rm && (rm.maxWeightKg || rm.maxReps || rm.bestTimeSec))
 
             return (
               <div key={ex.id} className="card" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
@@ -387,35 +419,38 @@ export function ExercisesCatalogPage() {
                           fontWeight: 800,
                           padding: '2px 8px',
                           borderRadius: 6,
-                          background: 'rgba(249,115,22,0.16)',
-                          color: 'var(--accent)',
+                          background: isRunning ? 'rgba(59,130,246,0.16)' : 'rgba(249,115,22,0.16)',
+                          color: isRunning ? '#2563eb' : 'var(--accent)',
                         }}
                       >
-                        {ex.category} · {ex.modality}
+                        {isRunning ? `🏃 ${ex.category}` : `${ex.category} · ${ex.modality}`}
                       </span>
                       <h3 style={{ marginTop: 6, marginBottom: 4, fontSize: '1.05rem' }}>{ex.name}</h3>
                     </div>
 
-                    {/* BADGE DE RM ACTUAL */}
+                    {/* BADGE DE RM / MEJOR MARCA */}
                     <div style={{ textAlign: 'right' }}>
-                      {rm && (rm.maxWeightKg || rm.maxReps) ? (
+                      {hasAnyRecord && rm ? (
                         <div
                           style={{
                             background: 'rgba(34,197,94,0.15)',
                             border: '1px solid rgba(34,197,94,0.4)',
-                            color: '#86efac',
+                            color: '#15803d',
                             padding: '4px 10px',
                             borderRadius: 8,
                             fontSize: '0.78rem',
                             fontWeight: 800,
                           }}
                         >
-                          🏆 RM: {rm.maxWeightKg ? `${rm.maxWeightKg} kg` : ''}
+                          {rm.bestTimeSec ? `⏱️ PB: ${formatSecondsToClock(rm.bestTimeSec)}` : ''}
+                          {rm.maxWeightKg ? `🏆 RM: ${rm.maxWeightKg} kg` : ''}
                           {rm.maxWeightKg && rm.maxReps ? ' · ' : ''}
                           {rm.maxReps ? `${rm.maxReps} reps` : ''}
                         </div>
                       ) : (
-                        <span style={{ fontSize: '0.75rem', color: 'var(--muted)' }}>Sin RM aún</span>
+                        <span style={{ fontSize: '0.75rem', color: 'var(--muted)' }}>
+                          {isRunning ? 'Sin marca aún' : 'Sin RM aún'}
+                        </span>
                       )}
                     </div>
                   </div>
@@ -455,7 +490,7 @@ export function ExercisesCatalogPage() {
                         padding: '6px 10px',
                         borderRadius: 8,
                         fontSize: '0.76rem',
-                        color: '#93c5fd',
+                        color: '#2563eb',
                         marginBottom: 10,
                       }}
                     >
@@ -469,7 +504,7 @@ export function ExercisesCatalogPage() {
                   {ex.adaptations.length > 0 && (
                     <div style={{ marginBottom: 10 }}>
                       <div style={{ fontSize: '0.74rem', color: 'var(--muted)', fontWeight: 700, marginBottom: 4 }}>
-                        🔄 Adaptaciones / Progresiones:
+                        🔄 Adaptaciones / Equivalencias:
                       </div>
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
                         {ex.adaptations.map((ad) => (
@@ -498,7 +533,7 @@ export function ExercisesCatalogPage() {
                           key={mKey}
                           style={{
                             fontSize: '0.72rem',
-                            color: lvl === 3 ? '#fca5a5' : 'var(--muted)',
+                            color: lvl === 3 ? '#dc2626' : 'var(--muted)',
                           }}
                         >
                           • {MUSCLE_NAMES[mKey] || mKey}
@@ -508,30 +543,42 @@ export function ExercisesCatalogPage() {
                   )}
                 </div>
 
-                {/* EDITOR DE RM */}
+                {/* EDITOR DE RM / MARCA PERSONAL */}
                 <div style={{ borderTop: '1px solid var(--border)', paddingTop: 10 }}>
                   {isEditing ? (
                     <div>
-                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginBottom: 8 }}>
-                        <input
-                          type="number"
-                          step="0.5"
-                          placeholder="Peso máx (kg)"
-                          value={rmWeight}
-                          onChange={(e) => setRmWeight(e.target.value)}
-                          style={{ marginBottom: 0, fontSize: '0.82rem' }}
-                        />
-                        <input
-                          type="number"
-                          placeholder="Reps máx (unbroken)"
-                          value={rmReps}
-                          onChange={(e) => setRmReps(e.target.value)}
-                          style={{ marginBottom: 0, fontSize: '0.82rem' }}
-                        />
-                      </div>
+                      {isRunning ? (
+                        <div style={{ marginBottom: 8 }}>
+                          <input
+                            type="text"
+                            placeholder="Mejor tiempo (ej: 21:45 o 1:38:20)"
+                            value={rmTimeClock}
+                            onChange={(e) => setRmTimeClock(e.target.value)}
+                            style={{ marginBottom: 0, fontSize: '0.82rem' }}
+                          />
+                        </div>
+                      ) : (
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginBottom: 8 }}>
+                          <input
+                            type="number"
+                            step="0.5"
+                            placeholder="Peso máx (kg)"
+                            value={rmWeight}
+                            onChange={(e) => setRmWeight(e.target.value)}
+                            style={{ marginBottom: 0, fontSize: '0.82rem' }}
+                          />
+                          <input
+                            type="number"
+                            placeholder="Reps máx (unbroken)"
+                            value={rmReps}
+                            onChange={(e) => setRmReps(e.target.value)}
+                            style={{ marginBottom: 0, fontSize: '0.82rem' }}
+                          />
+                        </div>
+                      )}
                       <input
                         type="text"
-                        placeholder="Nota (ej: Estricto, con cinturón, goma roja...)"
+                        placeholder={isRunning ? 'Nota (ej: Ritmo 4:21/km, asfalto...)' : 'Nota (ej: Estricto, con cinturón...)'}
                         value={rmNotes}
                         onChange={(e) => setRmNotes(e.target.value)}
                         style={{ marginBottom: 8, fontSize: '0.8rem' }}
@@ -544,7 +591,7 @@ export function ExercisesCatalogPage() {
                           onClick={() => handleSaveRm(ex.id)}
                           style={{ padding: '6px 12px', fontSize: '0.8rem' }}
                         >
-                          {savingRm ? 'Guardando...' : '💾 Guardar RM'}
+                          {savingRm ? 'Guardando...' : '💾 Guardar Marca'}
                         </button>
                         <button
                           type="button"
@@ -558,7 +605,7 @@ export function ExercisesCatalogPage() {
                   ) : (
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                       <span style={{ fontSize: '0.75rem', color: 'var(--muted)' }}>
-                        {rm?.notes ? `📝 ${rm.notes}` : 'Registra tu marca personal'}
+                        {rm?.notes ? `📝 ${rm.notes}` : isRunning ? 'Registra tu mejor tiempo' : 'Registra tu marca personal'}
                       </span>
                       <button
                         type="button"
@@ -566,7 +613,7 @@ export function ExercisesCatalogPage() {
                         onClick={() => startEditRm(ex)}
                         style={{ fontSize: '0.78rem' }}
                       >
-                        ✏️ {rm ? 'Editar RM' : 'Añadir RM'}
+                        ✏️ {hasAnyRecord ? 'Editar marca' : 'Añadir marca'}
                       </button>
                     </div>
                   )}

@@ -4,6 +4,7 @@ import type {
   MuscleIntensity,
   MuscleKey,
   ParsedExercise,
+  RunningData,
   UserProfile,
   WorkoutSession,
 } from './types'
@@ -33,9 +34,26 @@ export function getProfileMetabolicFactor(profile?: UserProfile | null): number 
   return +(weightFactor * sexFactor * ageFactor).toFixed(3)
 }
 
-export interface RunAnalysis {
+export function formatSecondsToClock(totalSec: number): string {
+  const safe = Math.max(0, Math.round(totalSec))
+  const hours = Math.floor(safe / 3600)
+  const mins = Math.floor((safe % 3600) / 60)
+  const secs = safe % 60
+  if (hours > 0) {
+    return `${hours}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
+  }
+  return `${mins}:${String(secs).padStart(2, '0')}`
+}
+
+export function formatPaceFromSec(paceSecPerKm: number): string {
+  const safe = Math.max(120, Math.round(paceSecPerKm))
+  const mins = Math.floor(safe / 60)
+  const secs = safe % 60
+  return `${mins}:${String(secs).padStart(2, '0')}/km`
+}
+
+export interface RunAnalysis extends RunningData {
   isRun: boolean
-  distanceKm: number
   paceMinPerKm: number
   durationMin: number
   kcal: number
@@ -43,63 +61,133 @@ export interface RunAnalysis {
 
 export function parseRunningSession(text: string, profile?: UserProfile | null): RunAnalysis | null {
   const lower = text.toLowerCase()
-  const runKeywords = ['correr', 'corriendo', 'carrera', 'running', 'run', 'trote', 'rodaje', 'km']
+  const runKeywords = [
+    'correr',
+    'corriendo',
+    'carrera',
+    'running',
+    'run',
+    'trote',
+    'rodaje',
+    'maraton',
+    'maratón',
+    'fartlek',
+    'km',
+  ]
   if (!runKeywords.some((k) => lower.includes(k))) return null
 
   const weightKg = profile?.weightKg ?? 75
 
-  const kmMatch = lower.match(/(\d+(?:[.,]\d+)?)\s*km\b/)
-  const mMatch = !kmMatch ? lower.match(/\b(\d{4,5})\s*m\b/) : null
+  const hasExplicitRunWord = /\b(run|running|correr|corriendo|carrera|trote|rodaje|marat[oó]n|fartlek)\b/i.test(lower)
+  const isMediaMaraton = /\bmedia\s*marat[oó]n\b|\bhalf\s*marathon\b|\b21k\b/i.test(lower)
+  const isMaraton = !isMediaMaraton && /\bmarat[oó]n\b|\b42k\b/i.test(lower)
+
+  const kmMatch = lower.match(/(\d+(?:[.,]\d+)?)\s*(?:km|kil[oó]metros?)\b/)
+  const shortKMatch = !kmMatch ? lower.match(/\b(\d+(?:[.,]\d+)?)\s*k\b/) : null
+  const mMatch = !kmMatch && !shortKMatch ? lower.match(/\b(\d{3,5})\s*(?:m|metros?)\b/) : null
 
   let distanceKm = 0
-  if (kmMatch) {
+  if (isMediaMaraton) {
+    distanceKm = 21.1
+  } else if (isMaraton) {
+    distanceKm = 42.2
+  } else if (kmMatch) {
     distanceKm = parseFloat(kmMatch[1].replace(',', '.'))
+  } else if (shortKMatch) {
+    distanceKm = parseFloat(shortKMatch[1].replace(',', '.'))
   } else if (mMatch) {
+    if (!hasExplicitRunWord) {
+      const idx = mMatch.index ?? 0
+      const around = lower.slice(Math.max(0, idx - 12), Math.min(lower.length, idx + mMatch[0].length + 22))
+      if (/sled|burpee|farmers|sandbag|lunge|zancada|row|remo|ski/i.test(around)) {
+        return null
+      }
+    }
     distanceKm = parseInt(mMatch[1], 10) / 1000
   }
 
   const paceMatch = lower.match(
-    /(?:ritmo\s*(?:de)?\s*|media\s*(?:de)?\s*)?(\d{1,2})(?:[:.,](\d{1,2}))?\s*(?:min(?:uto|utos)?\s*(?:\/|el|por)?\s*km|\/km|el\s*km)/
+    /(?:ritmo\s*(?:medio\s*)?(?:de\s*)?|media\s*(?:de\s*)?|a\s+)(\d{1,2})\s*[:'.,]\s*(\d{2})(?:\s*(?:\/km|el\s*km|por\s*km|min\/km))?\b|\b(\d{1,2})\s*[:'.,]\s*(\d{2})\s*(?:\/km|el\s*km|por\s*km|min\/km)\b/
   )
-  const timeMatch = lower.match(/\b(\d{1,3})\s*(?:min|minutos)\b/)
 
-  if (distanceKm <= 0 && !paceMatch && !timeMatch) return null
+  const hmsMatch = lower.match(/\b(\d{1,2})\s*h(?:oras?)?\s*(\d{1,2})\s*(?:m|min)?(?:\s*(\d{1,2})\s*s)?\b/)
+  const clockTotalMatch = !paceMatch
+    ? lower.match(/(?:en\s+|tiempo\s*(?:total\s*)?(?:de\s*)?)(\d{1,2}):(\d{2})(?::(\d{2}))?\b/)
+    : null
+  const minOnlyMatch = lower.match(/\b(\d{1,3})\s*(?:min|minutos)\b/)
 
-  let paceMinPerKm = 5.5
+  if (distanceKm <= 0 && !paceMatch && !hmsMatch && !clockTotalMatch && !minOnlyMatch) {
+    return null
+  }
+
+  let paceSecPerKm = 330
+  let hasExplicitPace = false
+
   if (paceMatch) {
-    const mins = parseInt(paceMatch[1], 10)
-    const secOrDec = paceMatch[2]
-      ? paceMatch[0].includes(':')
-        ? parseInt(paceMatch[2], 10) / 60
-        : parseInt(paceMatch[2], 10) / 100
-      : 0
-    if (mins >= 2 && mins <= 12) {
-      paceMinPerKm = +(mins + secOrDec).toFixed(2)
+    const mins = parseInt(paceMatch[1] ?? paceMatch[3], 10)
+    const secs = parseInt(paceMatch[2] ?? paceMatch[4], 10)
+    if (mins >= 2 && mins <= 12 && secs < 60) {
+      paceSecPerKm = mins * 60 + secs
+      hasExplicitPace = true
     }
   }
 
-  let durationMin = 0
-  if (distanceKm > 0 && paceMatch) {
-    durationMin = Math.round(distanceKm * paceMinPerKm)
-  } else if (distanceKm > 0 && timeMatch) {
-    durationMin = parseInt(timeMatch[1], 10)
-    paceMinPerKm = +(durationMin / distanceKm).toFixed(2)
+  let durationSec = 0
+  if (hmsMatch) {
+    const h = parseInt(hmsMatch[1], 10)
+    const m = parseInt(hmsMatch[2], 10)
+    const s = hmsMatch[3] ? parseInt(hmsMatch[3], 10) : 0
+    durationSec = h * 3600 + m * 60 + s
+  } else if (clockTotalMatch) {
+    const p1 = parseInt(clockTotalMatch[1], 10)
+    const p2 = parseInt(clockTotalMatch[2], 10)
+    const p3 = clockTotalMatch[3] ? parseInt(clockTotalMatch[3], 10) : null
+    durationSec = p3 !== null ? p1 * 3600 + p2 * 60 + p3 : p1 * 60 + p2
+  } else if (minOnlyMatch && !hasExplicitPace) {
+    durationSec = parseInt(minOnlyMatch[1], 10) * 60
+  }
+
+  if (distanceKm > 0 && hasExplicitPace) {
+    durationSec = Math.round(distanceKm * paceSecPerKm)
+  } else if (distanceKm > 0 && durationSec > 0) {
+    paceSecPerKm = Math.round(durationSec / distanceKm)
   } else if (distanceKm > 0) {
-    durationMin = Math.round(distanceKm * paceMinPerKm)
-  } else if (timeMatch) {
-    durationMin = parseInt(timeMatch[1], 10)
-    distanceKm = +(durationMin / paceMinPerKm).toFixed(2)
+    durationSec = Math.round(distanceKm * paceSecPerKm)
+  } else if (durationSec > 0) {
+    distanceKm = +(durationSec / paceSecPerKm).toFixed(2)
   }
 
   if (distanceKm <= 0) return null
 
+  const elevMatch = lower.match(/(?:\+|desnivel\s*(?:positivo\s*)?(?:de\s*)?)(\d{2,4})\s*m\b/)
+  const elevationGainM = elevMatch ? parseInt(elevMatch[1], 10) : undefined
+
+  const runType: RunningData['runType'] =
+    /trail|monta[ñn]a|desnivel/i.test(lower) || (elevationGainM && elevationGainM >= 150)
+      ? 'trail'
+      : /series|fartlek|intervalos|cambios\s*de\s*ritmo/i.test(lower)
+        ? 'series'
+        : /carrera\s*popular|competi|10k|5k|media\s*marat|marat[oó]n/i.test(lower)
+          ? 'competicion'
+          : 'continuo'
+
+  const paceMinPerKm = +(paceSecPerKm / 60).toFixed(2)
+  const durationMin = Math.max(1, Math.round(durationSec / 60))
+
   const speedIntensity =
-    paceMinPerKm <= 4.2 ? 1.14 : paceMinPerKm <= 5.0 ? 1.07 : paceMinPerKm <= 6.2 ? 1.0 : 0.92
-  const kcal = Math.max(40, Math.round(distanceKm * weightKg * 1.03 * speedIntensity))
+    paceSecPerKm <= 250 ? 1.15 : paceSecPerKm <= 300 ? 1.08 : paceSecPerKm <= 370 ? 1.0 : 0.92
+  const elevationBonusKcal = elevationGainM ? Math.round((elevationGainM / 100) * weightKg * 0.15) : 0
+  const kcal = Math.max(40, Math.round(distanceKm * weightKg * 1.03 * speedIntensity) + elevationBonusKcal)
 
   return {
     isRun: true,
-    distanceKm,
+    distanceKm: +distanceKm.toFixed(2),
+    durationSec,
+    paceSecPerKm,
+    paceFormatted: formatPaceFromSec(paceSecPerKm),
+    durationFormatted: formatSecondsToClock(durationSec),
+    elevationGainM,
+    runType,
     paceMinPerKm,
     durationMin,
     kcal,
@@ -107,7 +195,13 @@ export function parseRunningSession(text: string, profile?: UserProfile | null):
 }
 
 export function extractRepetitionCount(text: string, exerciseKeys: string[], defaultReps: number): number {
-  const lower = text.toLowerCase()
+  const lower = text
+    .toLowerCase()
+    .replace(/\buna\b/g, '1')
+    .replace(/\bdos\b/g, '2')
+    .replace(/\btres\b/g, '3')
+    .replace(/\bcuatro\b/g, '4')
+    .replace(/\bcinco\b/g, '5')
 
   const ladderMatch = lower.match(/\b(\d{1,2})-(\d{1,2})-(\d{1,2})\b/)
   if (ladderMatch) {
@@ -121,7 +215,14 @@ export function extractRepetitionCount(text: string, exerciseKeys: string[], def
   for (const key of exerciseKeys) {
     const idx = lower.indexOf(key)
     if (idx !== -1) {
-      const snippet = lower.slice(Math.max(0, idx - 20), idx + key.length + 16)
+      const snippet = lower.slice(Math.max(0, idx - 25), idx + key.length + 45)
+
+      const seriesSecs = snippet.match(/(\d+)\s*series?\s*(?:de\s*)?(\d+)\s*(?:s|seg|segundos?)\b/)
+      if (seriesSecs) {
+        const totalSecs = parseInt(seriesSecs[1], 10) * parseInt(seriesSecs[2], 10)
+        return Math.max(10, Math.round(totalSecs / 2.5))
+      }
+
       const setsReps = snippet.match(/(\d+)\s*[xX×]\s*(\d+)\b(?!\s*s\b)/)
       if (setsReps) {
         return parseInt(setsReps[1], 10) * parseInt(setsReps[2], 10)
@@ -196,30 +297,44 @@ export function computeWorkoutMetrics({
   profile,
 }: ComputeWorkoutInput): ComputedWorkoutPayload {
   const runInfo = parseRunningSession(rawText, profile)
-  const isPureRun =
-    runInfo &&
-    exercises.every((ex) => ex.modality === 'M' && !ex.weighted)
+  const hasStrengthOrGym = exercises.some(
+    (ex) => ex.modality === 'W' || ex.modality === 'G' || ex.weighted
+  )
 
-  if (isPureRun && runInfo) {
+  if (runInfo && !hasStrengthOrGym) {
     const calfIntensity: MuscleIntensity = runInfo.distanceKm >= 8 ? 3 : 2
+    const quadIntensity: MuscleIntensity =
+      runInfo.distanceKm >= 12 || (runInfo.elevationGainM ?? 0) >= 150 ? 3 : 2
     const runMuscles: Partial<Record<MuscleKey, MuscleIntensity>> = {
       calves: calfIntensity,
-      quads: 2,
+      quads: quadIntensity,
       hamstrings: 2,
       glutes: 2,
       core: 1,
     }
+
+    const runningData: RunningData = {
+      distanceKm: runInfo.distanceKm,
+      durationSec: runInfo.durationSec,
+      paceSecPerKm: runInfo.paceSecPerKm,
+      paceFormatted: runInfo.paceFormatted,
+      durationFormatted: runInfo.durationFormatted,
+      elevationGainM: runInfo.elevationGainM,
+      runType: runInfo.runType,
+    }
+
     return {
       date,
-      rawText: `${rawText.trim()} (${runInfo.distanceKm} km · ${runInfo.paceMinPerKm} min/km · ~${runInfo.durationMin} min)`,
+      rawText: rawText.trim(),
       weights: {},
       repsMap: {},
       tonnage: 0,
-      modalities: { M: 1, W: 0, G: 0 },
+      modalities: { M: 0, W: 0, G: 0, R: 1 },
       kcal: runInfo.kcal,
       burgers: +(runInfo.kcal / 500).toFixed(2),
       beers: +(runInfo.kcal / 150).toFixed(2),
       muscles: runMuscles,
+      runningData,
     }
   }
 
@@ -227,7 +342,7 @@ export function computeWorkoutMetrics({
   let rawKcal = 60
   let totalTonnage = 0
   const muscleRaw: Partial<Record<MuscleKey, number>> = {}
-  const modalities: ModalityBreakdown = { M: 0, W: 0, G: 0 }
+  const modalities: ModalityBreakdown = { M: 0, W: 0, G: 0, R: runInfo ? 1 : 0 }
 
   exercises.forEach((ex) => {
     const w = weights[ex.name] || 0
@@ -236,7 +351,13 @@ export function computeWorkoutMetrics({
     if (w > 0) {
       totalTonnage += Math.round(w * reps)
     }
-    modalities[ex.modality] += 1
+
+    if (ex.modality === 'R') {
+      if (runInfo) modalities.R = Math.max(1, modalities.R)
+      else modalities.M += 1
+    } else {
+      modalities[ex.modality] += 1
+    }
 
     let intensityFactor = 1.0
     if (ex.weighted) {
@@ -258,7 +379,14 @@ export function computeWorkoutMetrics({
     })
   })
 
-  const totalKcal = Math.max(45, Math.round(rawKcal * metabolicFactor))
+  const hybridRunKcal = runInfo ? runInfo.kcal : 0
+  if (runInfo) {
+    muscleRaw.calves = (muscleRaw.calves || 0) + 2
+    muscleRaw.quads = (muscleRaw.quads || 0) + 1.5
+    muscleRaw.hamstrings = (muscleRaw.hamstrings || 0) + 1.5
+  }
+
+  const totalKcal = Math.max(45, Math.round(rawKcal * metabolicFactor) + hybridRunKcal)
 
   const muscles: Partial<Record<MuscleKey, MuscleIntensity>> = {}
   Object.entries(muscleRaw).forEach(([m, score]) => {
@@ -280,6 +408,17 @@ export function computeWorkoutMetrics({
     burgers: +(totalKcal / 500).toFixed(2),
     beers: +(totalKcal / 150).toFixed(2),
     muscles,
+    runningData: runInfo
+      ? {
+          distanceKm: runInfo.distanceKm,
+          durationSec: runInfo.durationSec,
+          paceSecPerKm: runInfo.paceSecPerKm,
+          paceFormatted: runInfo.paceFormatted,
+          durationFormatted: runInfo.durationFormatted,
+          elevationGainM: runInfo.elevationGainM,
+          runType: runInfo.runType,
+        }
+      : null,
   }
 }
 
@@ -288,7 +427,6 @@ export function extractWeightKg(text: string, exerciseKeys: string[]): number | 
   for (const key of exerciseKeys) {
     const idx = lower.indexOf(key)
     if (idx !== -1) {
-      // Busca "60 kg", "60kg", "60 kilos", "22,5 kilos" cerca del ejercicio
       const snippet = lower.slice(Math.max(0, idx - 12), idx + key.length + 26)
       const weightMatch = snippet.match(
         /(?:con|a|de)?\s*(\d+(?:[.,]\d+)?)\s*(?:kg|kilos?|kilogramos?)\b/

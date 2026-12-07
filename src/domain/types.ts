@@ -1,6 +1,6 @@
 export type BiologicalSex = 'male' | 'female' | 'other'
 export type ExperienceLevel = 'beginner' | 'intermediate' | 'rx'
-export type Modality = 'M' | 'W' | 'G'
+export type Modality = 'M' | 'W' | 'G' | 'R'
 
 export type ModalityBreakdown = Record<Modality, number>
 
@@ -17,6 +17,16 @@ export type MuscleKey =
   | 'hamstrings'
 
 export type MuscleIntensity = 0 | 1 | 2 | 3
+
+export interface RunningData {
+  distanceKm: number
+  durationSec: number
+  paceSecPerKm: number
+  paceFormatted: string
+  durationFormatted: string
+  elevationGainM?: number
+  runType?: 'continuo' | 'series' | 'trail' | 'competicion'
+}
 
 export interface UserProfile {
   id: string
@@ -61,6 +71,7 @@ export interface WorkoutSession {
   burgers: number
   beers: number
   muscles: Partial<Record<MuscleKey, MuscleIntensity>>
+  runningData?: RunningData | null
   createdAt?: string
 }
 

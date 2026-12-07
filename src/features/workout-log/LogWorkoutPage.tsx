@@ -97,6 +97,25 @@ function buildCoachFeedback(session: WorkoutSession, aiAdvice?: string | null): 
     return aiAdvice.trim()
   }
 
+  if (session.runningData && session.runningData.distanceKm > 0) {
+    const rd = session.runningData
+    const isFast = rd.paceSecPerKm <= 275 // <= 4:35/km
+    const isLong = rd.distanceKm >= 10
+    const focus = isLong
+      ? `Gran tirada de resistencia de ${rd.distanceKm} km a ritmo medio de ${rd.paceFormatted} (${rd.durationFormatted}).`
+      : isFast
+        ? `Buena sesión de calidad y ritmo vivo (${rd.paceFormatted}) durante ${rd.distanceKm} km.`
+        : `Buen rodaje aeróbico de ${rd.distanceKm} km en ${rd.durationFormatted} (${rd.paceFormatted}).`
+
+    const caution = isLong
+      ? 'Rehidrata con electrolitos y realiza estiramientos suaves de gemelos, sóleo e isquios.'
+      : isFast
+        ? 'Buen estímulo cardiovascular y neuromuscular: mañana prioriza un rodaje regenerativo o movilidad de tobillo y cadera.'
+        : 'Mantén esta constancia semanal para construir base aeróbica sin sobrecargar tendones.'
+
+    return `${focus} ${caution}`
+  }
+
   const m = session.muscles || {}
   const upperPush = (m.chest || 0) + (m.shoulders || 0)
   const upperPull = (m.back || 0) + (m.arms || 0)
@@ -193,8 +212,8 @@ function detectCardioSession(text: string): {
   detectedPaceOrTime: string | null
 } {
   if (!text.trim()) return { detected: false, distanceLabel: '', detectedPaceOrTime: null }
-  const distMatch = text.match(/(\d+(?:[.,]\d+)?)\s*(km|kil[oó]metros?|m|metros?)\b/i)
-  const hasRunWord = /\b(run|running|correr|corriendo|carrera|trote|sprint|series)\b/i.test(text)
+  const distMatch = text.match(/(\d+(?:[.,]\d+)?)\s*(km|kil[oó]metros?|m|metros?|k\b)\b/i)
+  const hasRunWord = /\b(run|running|correr|corriendo|carrera|trote|rodaje|marat[oó]n|fartlek|series)\b/i.test(text)
   if (!distMatch && !hasRunWord) return { detected: false, distanceLabel: '', detectedPaceOrTime: null }
 
   if (distMatch && !hasRunWord) {
@@ -202,7 +221,7 @@ function detectCardioSession(text: string): {
       Math.max(0, (distMatch.index ?? 0) - 10),
       Math.min(text.length, (distMatch.index ?? 0) + distMatch[0].length + 20)
     )
-    if (/sled|burpee|farmers|sandbag|lunge|zancada/i.test(around)) {
+    if (/sled|burpee|farmers|sandbag|lunge|zancada|row|remo|ski/i.test(around)) {
       return { detected: false, distanceLabel: '', detectedPaceOrTime: null }
     }
   }
@@ -302,7 +321,7 @@ function computeHistoricalMaxWeights(
 export function LogWorkoutPage() {
   const { user, profile } = useAuthStore()
   const { workouts, selectedWorkout, addWorkout, deleteWorkout } = useWorkoutStore()
-  const { exercises: catalogExercises, userRms, syncWeightsToRms } = useExercisesStore()
+  const { exercises: catalogExercises, userRms, syncWeightsToRms, syncRunningPrs } = useExercisesStore()
 
   const summaryCardRef = useRef<HTMLDivElement | null>(null)
 
@@ -317,7 +336,6 @@ export function LogWorkoutPage() {
   const [cardioPaceOrTime, setCardioPaceOrTime] = useState('')
   const [showMissingPrompt, setShowMissingPrompt] = useState(false)
 
-  // Combina las reglas base con los ejercicios cargados desde Supabase (y sus RMs)
   const weightedRules = useMemo<WeightedExerciseRule[]>(() => {
     const merged: WeightedExerciseRule[] = BASE_WEIGHTED_EXERCISES.map((base) => {
       const catMatch = catalogExercises.find(
@@ -476,7 +494,7 @@ export function LogWorkoutPage() {
     if (cardioSession.detected && cardioPaceOrTime.trim()) {
       const cleanPace = cardioPaceOrTime.trim()
       const isPaceFormat = /\/km|el\s*km|por\s*km/i.test(cleanPace)
-      addedNotes.push(isPaceFormat ? `ritmo medio ${cleanPace}` : `tiempo medio ${cleanPace}`)
+      addedNotes.push(isPaceFormat ? `ritmo medio ${cleanPace}` : `en ${cleanPace}`)
     }
 
     if (addedNotes.length > 0) {
@@ -536,13 +554,15 @@ export function LogWorkoutPage() {
 
       const { enrichedText, finalWeights, newMaxRecords } = buildEnrichedWorkoutData(trimmed)
 
-      // 1. Primero reconocimiento local (instantáneo y exacto)
       const matched = parseWorkoutText(enrichedText)
       let metrics: ReturnType<typeof computeWorkoutMetrics> | undefined
       let aiFallbackNotice: string | null = null
       let aiFeedbackText: string | null = null
 
-      if (matched.length > 0) {
+      const isRunningOrMatched =
+        matched.length > 0 || /\b(run|running|correr|carrera|km)\b/i.test(enrichedText)
+
+      if (isRunningOrMatched) {
         metrics = computeWorkoutMetrics({
           rawText: enrichedText,
           date: date || todayIso,
@@ -552,7 +572,6 @@ export function LogWorkoutPage() {
           profile,
         })
       } else {
-        // 2. Si el texto es libre/ambiguo, delegamos en la Edge Function con IA
         try {
           const { data: aiData, error: aiError } = await supabase.functions.invoke('analyze-workout', {
             body: {
@@ -582,7 +601,7 @@ export function LogWorkoutPage() {
               muscles: aiData.muscles ?? {},
               weights: finalWeights,
               repsMap: {},
-              modalities: { G: 0, M: 0, W: 0 },
+              modalities: { G: 0, M: 0, W: 0, R: 0 },
             }
           } else {
             const rawErr = String(aiData?.error || aiError?.message || '')
@@ -595,7 +614,6 @@ export function LogWorkoutPage() {
           aiFallbackNotice = 'ℹ️ Sin conexión con IA: guardado con análisis local.'
         }
 
-        // 3. Respaldo garantizado si la IA falló o estaba saturada
         if (!metrics) {
           metrics = computeWorkoutMetrics({
             rawText: enrichedText,
@@ -622,15 +640,16 @@ export function LogWorkoutPage() {
       setLastSavedSession(saved)
       setLastAiAdvice(coachAdvice)
 
-      // Sincroniza como RM solo cargas positivas (> 0 kg)
       let syncedCatalogRms: string[] = []
+      let syncedRunningPrs: string[] = []
       try {
         const positiveWeightsOnly = Object.fromEntries(
           Object.entries(finalWeights).filter(([, kg]) => kg > 0)
         )
         syncedCatalogRms = await syncWeightsToRms(user.id, enrichedText, positiveWeightsOnly)
+        syncedRunningPrs = await syncRunningPrs(user.id, saved.runningData)
       } catch (rmErr) {
-        console.warn('No se pudieron actualizar RMs en catálogo:', rmErr)
+        console.warn('No se pudieron actualizar RMs/PRs en catálogo:', rmErr)
       }
 
       const allMyUpdated = [saved, ...myWorkouts]
@@ -647,13 +666,15 @@ export function LogWorkoutPage() {
         newPrs.length > 0 ||
         newlyUnlocked.length > 0 ||
         newMaxRecords.length > 0 ||
-        syncedCatalogRms.length > 0
+        syncedCatalogRms.length > 0 ||
+        syncedRunningPrs.length > 0
       ) {
         launchCelebrationConfetti()
       }
 
       const extras: string[] = []
       if (leveledUp) extras.push(`🎉 ¡NIVEL ${updatedStats.level} (${updatedStats.rank.title})!`)
+      if (syncedRunningPrs.length > 0) extras.push(`🏃 ${syncedRunningPrs.join(' · ')}`)
       if (syncedCatalogRms.length > 0) extras.push(`📚 ${syncedCatalogRms.join(' · ')}`)
       else if (newMaxRecords.length > 0) extras.push(`💪 ${newMaxRecords.join(' · ')}`)
       if (newPrs.length > 0) extras.push(`🏆 ${newPrs.join(' · ')}`)
@@ -666,9 +687,9 @@ export function LogWorkoutPage() {
       setCardioPaceOrTime('')
       setShowMissingPrompt(false)
 
-      // Banner compacto: el análisis completo del Coach se ve directamente en el Resumen de la Sesión
       const compactBanner = [
         `✅ Guardado: +${gainedXp} XP · ${saved.kcal} kcal` +
+          (saved.runningData ? ` · ${saved.runningData.distanceKm} km (${saved.runningData.paceFormatted})` : '') +
           (saved.tonnage > 0 ? ` · ${saved.tonnage.toLocaleString('es-ES')} kg` : ''),
         ...extras,
         aiFallbackNotice,
@@ -678,7 +699,6 @@ export function LogWorkoutPage() {
 
       showBanner(compactBanner)
 
-      // Desplaza suavemente hasta el Resumen de la Sesión (Feedback, Calorías, Tonelaje y Mapa)
       requestAnimationFrame(() => {
         setTimeout(() => {
           summaryCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
@@ -765,7 +785,7 @@ export function LogWorkoutPage() {
       )}
 
       <div className="grid-2">
-        {/* COLUMNA IZQUIERDA: REGISTRO LIMPIO SIN EJEMPLOS */}
+        {/* COLUMNA IZQUIERDA: REGISTRO LIMPIO */}
         <div className="card">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
             <h2>🏋️ Nuevo Entrenamiento</h2>
@@ -849,7 +869,7 @@ export function LogWorkoutPage() {
                 fontWeight: 600,
               }}
             >
-              🔴 Escuchando en español... {interimText ? `"${interimText}"` : 'Habla ahora (ej: "4x8 dominadas con goma de 10 kg" o "100 Wall Balls")'}
+              🔴 Escuchando en español... {interimText ? `"${interimText}"` : 'Habla ahora (ej: "Running 10 km a 4:35/km" o "4x8 dominadas con goma de 10 kg")'}
             </div>
           )}
 
@@ -871,7 +891,7 @@ export function LogWorkoutPage() {
 
           <textarea
             rows={4}
-            placeholder="Pulsa '🎙️ Dictar entreno' al acabar de entrenar o escríbelo aquí..."
+            placeholder="Pulsa '🎙️ Dictar entreno' al acabar de entrenar o escríbelo aquí (ej: 8 km running a 4:45/km, 5K en 21:30, 100 Wall Balls...)..."
             value={rawText}
             onChange={(e) => setRawText(e.target.value)}
           />
@@ -889,13 +909,13 @@ export function LogWorkoutPage() {
               }}
             >
               <div style={{ fontSize: '0.82rem', fontWeight: 800, color: 'var(--accent)', marginBottom: 8 }}>
-                🎯 Detalles para afinar el cálculo y tu RM en la biblioteca:
+                🎯 Detalles para afinar el cálculo y tus marcas en la biblioteca:
               </div>
 
               {cardioSession.detected && (
                 <div style={{ marginBottom: detectedWeights.length > 0 ? 12 : 0 }}>
                   <div style={{ fontSize: '0.8rem', color: 'var(--text)', marginBottom: 6, fontWeight: 600 }}>
-                    ⏱️ Tiempo o ritmo medio en <strong>{cardioSession.distanceLabel}</strong>:
+                    🏃 Tiempo total o ritmo medio en <strong>{cardioSession.distanceLabel}</strong>:
                   </div>
                   <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 6 }}>
                     {PACE_PRESETS.map((preset) => (
@@ -920,7 +940,7 @@ export function LogWorkoutPage() {
                   </div>
                   <input
                     type="text"
-                    placeholder="Ej: 1:55 (tiempo total) o 4:15/km (ritmo medio)"
+                    placeholder="Ej: 22:30 (tiempo total) o 4:30/km (ritmo medio)"
                     value={cardioPaceOrTime || cardioSession.detectedPaceOrTime || ''}
                     onChange={(e) => setCardioPaceOrTime(e.target.value)}
                     style={{ marginBottom: 0, fontSize: '0.84rem' }}
@@ -1035,7 +1055,7 @@ export function LogWorkoutPage() {
           </button>
         </div>
 
-        {/* COLUMNA DERECHA: RESUMEN JERARQUIZADO (AUTO-SCROLL AL GUARDAR) */}
+        {/* COLUMNA DERECHA: RESUMEN JERARQUIZADO */}
         <div
           ref={summaryCardRef}
           className="card"
@@ -1067,9 +1087,11 @@ export function LogWorkoutPage() {
                 return kg >= allTimeMax
               })
 
+              const runData = displayedWorkout.runningData
+
               return (
                 <div>
-                  {/* 1. CABECERA: FECHA Y BOTÓN BORRAR */}
+                  {/* 1. CABECERA: FECHA, ETIQUETA RUNNING SI APLICA Y BOTÓN BORRAR */}
                   <div
                     style={{
                       display: 'flex',
@@ -1079,8 +1101,24 @@ export function LogWorkoutPage() {
                       marginBottom: 12,
                     }}
                   >
-                    <div style={{ fontSize: '0.86rem', color: 'var(--accent)', fontWeight: 800 }}>
-                      📅 {displayedWorkout.date}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <span style={{ fontSize: '0.86rem', color: 'var(--accent)', fontWeight: 800 }}>
+                        📅 {displayedWorkout.date}
+                      </span>
+                      {runData && (
+                        <span
+                          style={{
+                            fontSize: '0.72rem',
+                            fontWeight: 800,
+                            padding: '2px 8px',
+                            borderRadius: 99,
+                            background: 'rgba(59,130,246,0.16)',
+                            color: '#2563eb',
+                          }}
+                        >
+                          🏃 RUNNING
+                        </span>
+                      )}
                     </div>
                     {displayedWorkout.userId === user?.id && (
                       <button
@@ -1110,6 +1148,37 @@ export function LogWorkoutPage() {
                         🧠 Feedback del Entrenador
                       </div>
                       <div style={{ color: 'var(--text)' }}>{activeCoachFeedback}</div>
+                    </div>
+                  )}
+
+                  {/* 2B. BLOQUE ESPECÍFICO DE MÉTRICAS DE RUNNING (DISTANCIA, RITMO, TIEMPO) */}
+                  {runData && (
+                    <div
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: 'repeat(3, 1fr)',
+                        gap: 8,
+                        marginBottom: 12,
+                      }}
+                    >
+                      <div className="equiv-box" style={{ borderColor: 'rgba(59,130,246,0.35)' }}>
+                        <div className="equiv-val" style={{ color: '#2563eb', fontSize: '1.15rem' }}>
+                          {runData.distanceKm} km
+                        </div>
+                        <div className="equiv-lbl">🏃 Distancia</div>
+                      </div>
+                      <div className="equiv-box" style={{ borderColor: 'rgba(59,130,246,0.35)' }}>
+                        <div className="equiv-val" style={{ color: '#2563eb', fontSize: '1.15rem' }}>
+                          {runData.paceFormatted}
+                        </div>
+                        <div className="equiv-lbl">⚡ Ritmo medio</div>
+                      </div>
+                      <div className="equiv-box" style={{ borderColor: 'rgba(59,130,246,0.35)' }}>
+                        <div className="equiv-val" style={{ color: '#2563eb', fontSize: '1.15rem' }}>
+                          {runData.durationFormatted}
+                        </div>
+                        <div className="equiv-lbl">⏱️ Tiempo</div>
+                      </div>
                     </div>
                   )}
 

@@ -36,6 +36,7 @@ export const EXERCISE_DB: ExerciseDefinition[] = [
   // --- CALISTENIA Y GIMNÁSTICOS (G) ---
   { keys: ['muscle up', 'muscle-up'], name: 'Muscle-Ups', modality: 'G', defaultReps: 12, weighted: false, kcalBase: 115, muscles: { back: 3, chest: 3, arms: 3, shoulders: 3, core: 3 } },
   { keys: ['pull up', 'pull-up', 'dominada', 'chin up', 'australian'], name: 'Dominadas / Pull-Ups', modality: 'G', defaultReps: 30, weighted: false, kcalBase: 95, muscles: { back: 3, arms: 3, shoulders: 2, core: 2 } },
+  { keys: ['colgado en barra', 'colgarse en barra', 'colgado de la barra', 'dead hang', 'dead hangs', 'hang en barra', 'agarre en barra'], name: 'Dead Hang (Colgado en barra)', modality: 'G', defaultReps: 30, weighted: false, kcalBase: 32, muscles: { arms: 3, back: 2, shoulders: 2, core: 1 } },
   { keys: ['dip', 'dips', 'fondo', 'fondos', 'paralelas'], name: 'Fondos en Paralelas / Dips', modality: 'G', defaultReps: 30, weighted: false, kcalBase: 85, muscles: { chest: 3, arms: 3, shoulders: 3, core: 1 } },
   { keys: ['handstand', 'pino', 'hspu', 'pike push'], name: 'Pino / Handstand Push-Ups', modality: 'G', defaultReps: 20, weighted: false, kcalBase: 95, muscles: { shoulders: 3, arms: 3, core: 3, back: 1 } },
   { keys: ['push up', 'push-up', 'pushups', 'flexion', 'flexiones'], name: 'Flexiones / Push-Ups', modality: 'G', defaultReps: 40, weighted: false, kcalBase: 65, muscles: { chest: 3, shoulders: 2, arms: 2, core: 2 } },
@@ -44,8 +45,8 @@ export const EXERCISE_DB: ExerciseDefinition[] = [
   { keys: ['sit up', 'sit-up', 'abdominales', 'plank', 'plancha', 'crunch'], name: 'Core / Abdominales', modality: 'G', defaultReps: 40, weighted: false, kcalBase: 55, muscles: { core: 3 } },
   { keys: ['burpee', 'burpees'], name: 'Burpees', modality: 'G', defaultReps: 40, weighted: false, kcalBase: 115, muscles: { chest: 2, quads: 2, shoulders: 2, core: 2 } },
 
-  // --- RUNNING Y CARDIO (M) ---
-  { keys: ['run', 'correr', 'carrera', 'trote', 'series', 'rodaje', 'km', '1000m', '800m', '400m', '200m'], name: 'Carrera / Running', modality: 'M', defaultReps: 1, weighted: false, kcalBase: 120, muscles: { quads: 2, hamstrings: 2, calves: 3, glutes: 2, core: 1 } },
+  // --- RUNNING (R) Y CARDIO ERGÓMETROS (M) ---
+  { keys: ['running', 'run', 'correr', 'corriendo', 'carrera', 'trote', 'rodaje', 'fartlek', 'km', '1000m', '800m', '400m', '200m'], name: 'Carrera / Running', modality: 'R', defaultReps: 1, weighted: false, kcalBase: 120, muscles: { quads: 2, hamstrings: 2, calves: 3, glutes: 2, core: 1 } },
   { keys: ['row', 'remo', 'skierg', 'ski', 'erg'], name: 'Remo / SkiErg', modality: 'M', defaultReps: 1, weighted: false, kcalBase: 115, muscles: { back: 3, arms: 2, core: 2, quads: 2 } },
   { keys: ['bici', 'bike', 'assault', 'echo bike', 'ciclismo'], name: 'Bike / Ergómetro', modality: 'M', defaultReps: 1, weighted: false, kcalBase: 110, muscles: { quads: 3, glutes: 2, calves: 2 } },
 ]

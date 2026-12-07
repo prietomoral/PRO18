@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { supabase } from '@/data/supabase'
-import type { Modality, MuscleIntensity, MuscleKey } from '@/domain/types'
+import { formatPaceFromSec, formatSecondsToClock } from '@/domain/workoutCalculator'
+import type { Modality, MuscleIntensity, MuscleKey, RunningData } from '@/domain/types'
 
 export interface CatalogExercise {
   id: string
@@ -53,22 +54,38 @@ interface UpsertRmInput {
 
 interface ExercisesState {
   exercises: CatalogExercise[]
-  userRms: Record<string, UserExerciseRm> // key = exerciseId
+  userRms: Record<string, UserExerciseRm>
   loading: boolean
   fetchCatalogAndRms: (userId?: string) => Promise<void>
   createExercise: (userId: string, input: NewExerciseInput) => Promise<CatalogExercise>
   upsertUserRm: (input: UpsertRmInput) => Promise<void>
-  syncWeightsToRms: (userId: string, weightsByText: string, explicitWeights: Record<string, number>) => Promise<string[]>
+  syncWeightsToRms: (
+    userId: string,
+    weightsByText: string,
+    explicitWeights: Record<string, number>
+  ) => Promise<string[]>
+  syncRunningPrs: (userId: string, runData?: RunningData | null) => Promise<string[]>
 }
 
 function toSlug(name: string): string {
-  return name
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/(^-|-$)/g, '') + '-' + Math.floor(100 + Math.random() * 900)
+  return (
+    name
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/(^-|-$)/g, '') +
+    '-' +
+    Math.floor(100 + Math.random() * 900)
+  )
 }
+
+const RUNNING_DISTANCE_TARGETS: Array<{ slugPrefix: string; minKm: number; maxKm: number; label: string }> = [
+  { slugPrefix: 'running-1k', minKm: 0.95, maxKm: 1.05, label: '1K' },
+  { slugPrefix: 'running-5k', minKm: 4.85, maxKm: 5.15, label: '5K' },
+  { slugPrefix: 'running-10k', minKm: 9.8, maxKm: 10.25, label: '10K' },
+  { slugPrefix: 'running-21k', minKm: 20.8, maxKm: 21.4, label: 'Media Maratón' },
+]
 
 export const useExercisesStore = create<ExercisesState>((set, get) => ({
   exercises: [],
@@ -134,7 +151,10 @@ export const useExercisesStore = create<ExercisesState>((set, get) => ({
   createExercise: async (userId, input) => {
     const slug = toSlug(input.name)
     const cleanSynonyms = Array.from(
-      new Set([input.name.toLowerCase(), ...input.synonyms.map((s) => s.trim().toLowerCase()).filter(Boolean)])
+      new Set([
+        input.name.toLowerCase(),
+        ...input.synonyms.map((s) => s.trim().toLowerCase()).filter(Boolean),
+      ])
     )
 
     const { data, error } = await supabase
@@ -221,11 +241,11 @@ export const useExercisesStore = create<ExercisesState>((set, get) => ({
     const lowerText = rawText.toLowerCase()
 
     for (const ex of exercises) {
+      if (ex.modality === 'R') continue
       const terms = [ex.name.toLowerCase(), ...ex.synonyms.map((s) => s.toLowerCase())]
       const matchedTerm = terms.find((t) => t.length >= 3 && lowerText.includes(t))
       if (!matchedTerm) continue
 
-      // Buscar peso explícito cerca del término en el texto o en explicitWeights
       let detectedKg = 0
       for (const [k, v] of Object.entries(explicitWeights)) {
         if (ex.slug.includes(k.replace('_', '-')) && v > detectedKg) {
@@ -264,5 +284,40 @@ export const useExercisesStore = create<ExercisesState>((set, get) => ({
     }
 
     return newRecords
+  },
+
+  syncRunningPrs: async (userId, runData) => {
+    if (!runData || runData.distanceKm <= 0 || runData.durationSec <= 0) return []
+    const { exercises, userRms, upsertUserRm } = get()
+    const achieved: string[] = []
+
+    const target = RUNNING_DISTANCE_TARGETS.find(
+      (t) => runData.distanceKm >= t.minKm && runData.distanceKm <= t.maxKm
+    )
+    if (!target) return []
+
+    const catalogItem = exercises.find((e) => e.slug.startsWith(target.slugPrefix))
+    if (!catalogItem) return []
+
+    const prevBest = userRms[catalogItem.id]?.bestTimeSec ?? null
+    if (prevBest === null || runData.durationSec < prevBest) {
+      const paceNote = `Ritmo ${formatPaceFromSec(runData.paceSecPerKm)}`
+      await upsertUserRm({
+        userId,
+        exerciseId: catalogItem.id,
+        maxWeightKg: null,
+        maxReps: null,
+        bestTimeSec: Math.round(runData.durationSec),
+        notes: paceNote,
+      })
+
+      achieved.push(
+        prevBest !== null
+          ? `Nuevo récord ${target.label}: ${formatSecondsToClock(runData.durationSec)} (antes ${formatSecondsToClock(prevBest)})`
+          : `Marca ${target.label}: ${formatSecondsToClock(runData.durationSec)} (${paceNote})`
+      )
+    }
+
+    return achieved
   },
 }))
