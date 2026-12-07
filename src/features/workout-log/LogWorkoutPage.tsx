@@ -10,8 +10,6 @@ import { calculateWorkoutXp, computeGamificationStats } from '@/domain/gamificat
 import { computeAchievements, detectNewPersonalRecords } from '@/domain/achievements'
 import type { MuscleIntensity, MuscleKey, WorkoutSession } from '@/domain/types'
 import { BodyHeatmapSvg } from '@/components/charts/BodyHeatmapSvg'
-import { AthleteXpCard } from '@/components/gamification/AthleteXpCard'
-import { AchievementsGrid } from '@/components/gamification/AchievementsGrid'
 import { launchCelebrationConfetti } from '@/components/gamification/confetti'
 
 const PRESET_WODS = [
@@ -110,6 +108,55 @@ function formatSignedKg(kg: number, isBodyweightLoad?: boolean): string {
   if (kg < 0) return `🪢 ${kg} kg (Goma)`
   if (kg === 0) return '0 kg (Corporal)'
   return `+${kg} kg`
+}
+
+/** Genera un feedback breve tipo entrenador personal a partir de los datos de la sesión */
+function buildCoachFeedback(session: WorkoutSession, aiAdvice?: string | null): string {
+  if (aiAdvice && aiAdvice.trim().length > 12) {
+    return aiAdvice.trim()
+  }
+
+  const m = session.muscles || {}
+  const upperPush = (m.chest || 0) + (m.shoulders || 0)
+  const upperPull = (m.back || 0) + (m.arms || 0)
+  const lowerBody = (m.quads || 0) + (m.hamstrings || 0) + (m.glutes || 0) + (m.calves || 0)
+  const coreLoad = m.core || 0
+  const lowBackLoad = m.lowerback || 0
+
+  const positiveWeights = Object.entries((session.weights || {}) as Record<string, number>).filter(
+    ([, kg]) => kg > 0
+  )
+  const maxKg = positiveWeights.length > 0 ? Math.max(...positiveWeights.map(([, kg]) => kg)) : 0
+
+  let focusMsg = 'Buena sesión de acondicionamiento general y gasto energético.'
+  if (lowerBody >= 6 && upperPush + upperPull >= 5) {
+    focusMsg = 'Gran sesión global de cuerpo completo combinando fuerza y motor metabólico.'
+  } else if (lowerBody >= 5) {
+    focusMsg = 'Buen estímulo de tren inferior y potencia de piernas.'
+  } else if (upperPush > upperPull && upperPush >= 3) {
+    focusMsg = 'Buen trabajo de tren superior centrado en empuje y estabilidad de hombro.'
+  } else if (upperPull >= 3) {
+    focusMsg = 'Gran trabajo de tracción y espalda para mejorar tu postura y fuerza de agarre.'
+  } else if (coreLoad >= 2) {
+    focusMsg = 'Buen bloque de control corporal y estabilidad central (core).'
+  }
+
+  let cautionMsg = 'Hidrata bien y prioriza el descanso para consolidar la sesión.'
+  if ((m.quads || 0) >= 3 || maxKg >= 60) {
+    cautionMsg =
+      'Cuidado con la carga acumulada en rodillas y cuádriceps: mañana evita impactos fuertes o sentadilla pesada.'
+  } else if (lowBackLoad >= 2 || /deadlift|peso\s*muerto|clean|snatch|sled|sandbag/i.test(session.rawText)) {
+    cautionMsg =
+      'Has exigido bastante a la cadena posterior y zona lumbar: dedica 5-10 min a movilidad de cadera y descarga.'
+  } else if (upperPush >= 4) {
+    cautionMsg =
+      'Tus hombros han acumulado bastante fatiga hoy: compensa en la próxima sesión con trabajo de tracción o movilidad escapular.'
+  } else if (session.kcal >= 700) {
+    cautionMsg =
+      'Sesión de alta demanda calórica: recarga glucógeno con buena proteína e hidratos en las próximas horas.'
+  }
+
+  return `${focusMsg} ${cautionMsg}`
 }
 
 /** Detecta todos los ejercicios con carga, lastre (+kg) o asistencia con goma (-kg) sin duplicar ejercicios compuestos */
@@ -280,6 +327,8 @@ export function LogWorkoutPage() {
   const [rawText, setRawText] = useState('')
   const [saving, setSaving] = useState(false)
   const [toastMsg, setToastMsg] = useState<string | null>(null)
+  const [lastAiAdvice, setLastAiAdvice] = useState<string | null>(null)
+  const [lastSavedSession, setLastSavedSession] = useState<WorkoutSession | null>(null)
 
   const [customWeights, setCustomWeights] = useState<Record<string, string>>({})
   const [cardioPaceOrTime, setCardioPaceOrTime] = useState('')
@@ -363,9 +412,9 @@ export function LogWorkoutPage() {
   const todayIso = getIsoDaysAgo(0)
   const yesterdayIso = getIsoDaysAgo(1)
 
+  // Sin setTimeout: permanece visible hasta que el usuario pulse ✕ o guarde otro entreno
   function showBanner(msg: string) {
     setToastMsg(msg)
-    setTimeout(() => setToastMsg(null), 8500)
   }
 
   function formatBodyweightDescriptor(numVal: number): string {
@@ -484,7 +533,6 @@ export function LogWorkoutPage() {
       return
     }
 
-    // Solo pedir confirmación si hay pesas sin kg (ignoramos ritmos de sprints cortos en WODs)
     const unfilledWeights = detectedWeights.some(
       (r) =>
         !r.isBodyweightLoad &&
@@ -500,6 +548,7 @@ export function LogWorkoutPage() {
     }
 
     setSaving(true)
+    setLastAiAdvice(null)
     try {
       const prevLevel = rpgStats.level
       const prevUnlockedIds = new Set(achievements.filter((a) => a.unlocked).map((a) => a.id))
@@ -510,6 +559,7 @@ export function LogWorkoutPage() {
       const matched = parseWorkoutText(enrichedText)
       let metrics
       let aiFallbackNotice: string | null = null
+      let aiFeedbackText: string | null = null
 
       if (matched.length > 0) {
         metrics = computeWorkoutMetrics({
@@ -532,6 +582,15 @@ export function LogWorkoutPage() {
           })
 
           if (!aiError && aiData && !aiData.error && typeof aiData.kcal === 'number') {
+            aiFeedbackText =
+              typeof aiData.feedback === 'string'
+                ? aiData.feedback
+                : typeof aiData.coachFeedback === 'string'
+                  ? aiData.coachFeedback
+                  : typeof aiData.summary === 'string'
+                    ? aiData.summary
+                    : null
+
             metrics = {
               rawText: enrichedText,
               date: date || todayIso,
@@ -548,12 +607,12 @@ export function LogWorkoutPage() {
             const rawErr = String(aiData?.error || aiError?.message || '')
             const isOverloaded = /high demand|overloaded|429|503|quota/i.test(rawErr)
             aiFallbackNotice = isOverloaded
-              ? 'ℹ️ IA saturada en este momento: no pudo analizar el texto libre y se guardó con estimación base.'
-              : 'ℹ️ IA no disponible: el texto no coincidía con ejercicios estándar y se guardó con estimación base.'
+              ? 'ℹ️ IA saturada en este momento: se guardó con análisis local.'
+              : 'ℹ️ IA no disponible: el entreno se guardó con análisis local.'
           }
         } catch {
           aiFallbackNotice =
-            'ℹ️ Sin conexión con el servicio de IA: el entreno se guardó con estimación base.'
+            'ℹ️ Sin conexión con el servicio de IA: el entreno se guardó con análisis local.'
         }
 
         // 3. Respaldo garantizado si la IA falló o estaba saturada
@@ -570,8 +629,11 @@ export function LogWorkoutPage() {
       }
 
       const saved = await addWorkout(user.id, profile?.fullName || 'Atleta', metrics)
+      const coachAdvice = buildCoachFeedback(saved, aiFeedbackText)
+      setLastSavedSession(saved)
+      setLastAiAdvice(coachAdvice)
 
-      // Sincroniza como RM solo cargas positivas (> 0 kg), sin abortar el guardado si falla la red
+      // Sincroniza como RM solo cargas positivas (> 0 kg)
       let syncedCatalogRms: string[] = []
       try {
         const positiveWeightsOnly = Object.fromEntries(
@@ -620,7 +682,11 @@ export function LogWorkoutPage() {
         (saved.tonnage > 0 ? ` · ${saved.tonnage.toLocaleString('es-ES')} kg movidos` : '') +
         (extras.length > 0 ? ` | ${extras.join(' · ')}` : '')
 
-      showBanner(aiFallbackNotice ? `${baseSuccess}\n${aiFallbackNotice}` : baseSuccess)
+      showBanner(
+        [baseSuccess, `🧠 Coach: ${coachAdvice}`, aiFallbackNotice]
+          .filter(Boolean)
+          .join('\n')
+      )
       window.scrollTo({ top: 0, behavior: 'smooth' })
     } catch (err) {
       showBanner(`⚠️ Error al guardar: ${err instanceof Error ? err.message : 'Revisa la conexión con Supabase'}`)
@@ -633,21 +699,34 @@ export function LogWorkoutPage() {
   async function handleDelete(id: string) {
     try {
       await deleteWorkout(id)
+      if (lastSavedSession?.id === id) {
+        setLastSavedSession(null)
+        setLastAiAdvice(null)
+      }
       showBanner('🗑️ Entrenamiento eliminado')
     } catch (err) {
       showBanner(`⚠️ ${err instanceof Error ? err.message : 'No se pudo borrar'}`)
     }
   }
 
-  const sortedMuscles = selectedWorkout
-    ? (Object.entries(selectedWorkout.muscles) as [MuscleKey, MuscleIntensity][])
+  const displayedWorkout = selectedWorkout ?? lastSavedSession
+
+  const sortedMuscles = displayedWorkout
+    ? (Object.entries(displayedWorkout.muscles) as [MuscleKey, MuscleIntensity][])
         .filter(([, lvl]) => lvl > 0)
         .sort((a, b) => b[1] - a[1])
     : []
 
-  const selectedWeightsEntries = selectedWorkout
-    ? Object.entries((selectedWorkout.weights ?? {}) as Record<string, number>).filter(([, kg]) => kg !== 0)
+  const selectedWeightsEntries = displayedWorkout
+    ? Object.entries((displayedWorkout.weights ?? {}) as Record<string, number>).filter(([, kg]) => kg !== 0)
     : []
+
+  const activeCoachFeedback = displayedWorkout
+    ? buildCoachFeedback(
+        displayedWorkout,
+        displayedWorkout.id === lastSavedSession?.id ? lastAiAdvice : null
+      )
+    : null
 
   return (
     <div>
@@ -663,17 +742,35 @@ export function LogWorkoutPage() {
             fontSize: '0.9rem',
             whiteSpace: 'pre-line',
             lineHeight: 1.45,
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'flex-start',
+            gap: 12,
           }}
         >
-          {toastMsg}
+          <span>{toastMsg}</span>
+          <button
+            type="button"
+            onClick={() => setToastMsg(null)}
+            title="Cerrar aviso"
+            style={{
+              background: 'none',
+              border: 'none',
+              color: 'var(--muted)',
+              fontWeight: 900,
+              fontSize: '1rem',
+              cursor: 'pointer',
+              padding: '0 4px',
+              lineHeight: 1,
+            }}
+          >
+            ✕
+          </button>
         </div>
       )}
 
-      {/* TARJETA RPG DE NIVEL, RANGO Y RACHA */}
-      <AthleteXpCard stats={rpgStats} />
-
       <div className="grid-2">
-        {/* COLUMNA IZQUIERDA */}
+        {/* COLUMNA IZQUIERDA: REGISTRO LIMPIO DE ENTRENAMIENTO */}
         <div className="card">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
             <h2>🏋️ Nuevo Entrenamiento</h2>
@@ -720,7 +817,7 @@ export function LogWorkoutPage() {
                 style={{
                   background: 'rgba(59,130,246,0.12)',
                   border: '1px solid rgba(59,130,246,0.35)',
-                  color: '#93c5fd',
+                  color: '#2563eb',
                   fontSize: '0.78rem',
                   padding: '6px 10px',
                   borderRadius: 8,
@@ -761,7 +858,7 @@ export function LogWorkoutPage() {
               style={{
                 background: 'rgba(59,130,246,0.1)',
                 border: '1px solid rgba(59,130,246,0.3)',
-                color: '#93c5fd',
+                color: '#2563eb',
                 padding: '8px 12px',
                 borderRadius: 10,
                 fontSize: '0.78rem',
@@ -777,7 +874,7 @@ export function LogWorkoutPage() {
               style={{
                 background: 'rgba(239,68,68,0.12)',
                 border: '1px solid rgba(239,68,68,0.4)',
-                color: '#fca5a5',
+                color: '#dc2626',
                 padding: '8px 12px',
                 borderRadius: 10,
                 fontSize: '0.82rem',
@@ -794,7 +891,7 @@ export function LogWorkoutPage() {
               style={{
                 background: 'rgba(234,179,8,0.12)',
                 border: '1px solid rgba(234,179,8,0.35)',
-                color: '#fde047',
+                color: '#b45309',
                 padding: '8px 12px',
                 borderRadius: 10,
                 fontSize: '0.8rem',
@@ -918,7 +1015,7 @@ export function LogWorkoutPage() {
                                   ? '#3b82f6'
                                   : 'var(--accent)'
                                 : 'var(--surface-2)',
-                              color: active ? '#fff' : isBandBtn ? '#93c5fd' : 'var(--text)',
+                              color: active ? '#fff' : isBandBtn ? '#2563eb' : 'var(--text)',
                             }}
                           >
                             {btnText}
@@ -967,17 +1064,17 @@ export function LogWorkoutPage() {
             disabled={saving}
             style={{ width: '100%' }}
           >
-            {saving ? 'Analizando con IA...' : '⚡ Analizar y Guardar Sesión'}
+            {saving ? 'Analizando sesión...' : '⚡ Analizar y Guardar Sesión'}
           </button>
         </div>
 
-        {/* COLUMNA DERECHA: RESUMEN Y MAPA ANATÓMICO */}
+        {/* COLUMNA DERECHA: RESUMEN, FEEDBACK PERSISTENTE DEL ENTRENADOR Y MAPA ANATÓMICO */}
         <div className="card">
           <h2 style={{ marginBottom: 14 }}>🔥 Resumen de la Sesión</h2>
 
-          {!selectedWorkout ? (
+          {!displayedWorkout ? (
             <div style={{ color: 'var(--muted)', padding: '36px 12px', textAlign: 'center', fontSize: '0.9rem' }}>
-              Dicta o escribe tu carrera, sesión de calistenia o WOD para calcular calorías según tu perfil ({profile?.weightKg ?? 75} kg), equivalencias y ver el mapa de calor muscular.
+              Dicta o escribe tu carrera, sesión de calistenia o WOD para calcular calorías según tu perfil ({profile?.weightKg ?? 75} kg), recibir feedback del entrenador y ver el mapa muscular.
             </div>
           ) : (
             <div>
@@ -994,14 +1091,14 @@ export function LogWorkoutPage() {
               >
                 <div>
                   <div style={{ fontSize: '0.8rem', color: 'var(--accent)', fontWeight: 800 }}>
-                    📅 {selectedWorkout.date}
+                    📅 {displayedWorkout.date}
                   </div>
                   <div style={{ fontSize: '0.95rem', marginTop: 4, lineHeight: 1.4 }}>
-                    {selectedWorkout.rawText}
+                    {displayedWorkout.rawText}
                   </div>
-                  {selectedWorkout.tonnage > 0 && (
+                  {displayedWorkout.tonnage > 0 && (
                     <div style={{ fontSize: '0.82rem', color: 'var(--green)', fontWeight: 800, marginTop: 6 }}>
-                      🏋️ Tonelaje total levantado: {selectedWorkout.tonnage.toLocaleString('es-ES')} kg
+                      🏋️ Tonelaje total levantado: {displayedWorkout.tonnage.toLocaleString('es-ES')} kg
                     </div>
                   )}
                   {selectedWeightsEntries.length > 0 && (
@@ -1021,12 +1118,12 @@ export function LogWorkoutPage() {
                               padding: '3px 8px',
                               borderRadius: 6,
                               background: isBandAssist
-                                ? 'rgba(59, 130, 246, 0.16)'
+                                ? 'rgba(59, 130, 246, 0.14)'
                                 : 'rgba(34, 197, 94, 0.14)',
                               border: isBandAssist
-                                ? '1px solid rgba(59, 130, 246, 0.4)'
+                                ? '1px solid rgba(59, 130, 246, 0.35)'
                                 : '1px solid rgba(34, 197, 94, 0.35)',
-                              color: isBandAssist ? '#93c5fd' : '#86efac',
+                              color: isBandAssist ? '#2563eb' : '#15803d',
                             }}
                           >
                             {isBandAssist
@@ -1038,33 +1135,53 @@ export function LogWorkoutPage() {
                     </div>
                   )}
                 </div>
-                {selectedWorkout.userId === user?.id && (
+                {displayedWorkout.userId === user?.id && (
                   <button
                     type="button"
                     className="btn-danger"
-                    onClick={() => handleDelete(selectedWorkout.id)}
+                    onClick={() => handleDelete(displayedWorkout.id)}
                   >
                     🗑️ Borrar
                   </button>
                 )}
               </div>
 
+              {/* FEEDBACK PERSISTENTE DEL ENTRENADOR */}
+              {activeCoachFeedback && (
+                <div
+                  style={{
+                    background: 'rgba(249, 115, 22, 0.09)',
+                    border: '1px solid rgba(249, 115, 22, 0.35)',
+                    borderRadius: 12,
+                    padding: '11px 14px',
+                    marginBottom: 14,
+                    fontSize: '0.86rem',
+                    lineHeight: 1.45,
+                  }}
+                >
+                  <div style={{ fontWeight: 800, color: 'var(--accent)', fontSize: '0.78rem', marginBottom: 3, textTransform: 'uppercase' }}>
+                    🧠 Feedback del Entrenador
+                  </div>
+                  <div style={{ color: 'var(--text)' }}>{activeCoachFeedback}</div>
+                </div>
+              )}
+
               <div className="equiv-boxes">
                 <div className="equiv-box">
-                  <div className="equiv-val">{selectedWorkout.kcal}</div>
+                  <div className="equiv-val">{displayedWorkout.kcal}</div>
                   <div className="equiv-lbl">Calorías (kcal)</div>
                 </div>
                 <div className="equiv-box">
-                  <div className="equiv-val">{selectedWorkout.burgers.toFixed(1)}</div>
+                  <div className="equiv-val">{displayedWorkout.burgers.toFixed(1)}</div>
                   <div className="equiv-lbl">🍔 Hamburguesas</div>
                 </div>
                 <div className="equiv-box">
-                  <div className="equiv-val">{selectedWorkout.beers.toFixed(1)}</div>
+                  <div className="equiv-val">{displayedWorkout.beers.toFixed(1)}</div>
                   <div className="equiv-lbl">🍺 Cervezas</div>
                 </div>
               </div>
 
-              {/* MÚSCULOS IMPLICADOS + MAPA ANATÓMICO A ANCHO COMPLETO */}
+              {/* MÚSCULOS IMPLICADOS + MAPA ANATÓMICO */}
               <div style={{ marginTop: 18 }}>
                 <div
                   style={{
@@ -1134,16 +1251,13 @@ export function LogWorkoutPage() {
                     border: '1px solid var(--border)',
                   }}
                 >
-                  <BodyHeatmapSvg muscles={selectedWorkout.muscles} />
+                  <BodyHeatmapSvg muscles={displayedWorkout.muscles} />
                 </div>
               </div>
             </div>
           )}
         </div>
       </div>
-
-      {/* VITRINA DE INSIGNIAS Y MEDALLAS DESBLOQUEABLES */}
-      <AchievementsGrid achievements={achievements} />
     </div>
   )
 }

@@ -5,6 +5,7 @@ import { computeGamificationStats } from '@/domain/gamification'
 import { computeAchievements } from '@/domain/achievements'
 import { ProfileForm } from './ProfileForm'
 import { ChangePasswordCard } from './ChangePasswordCard'
+import { AthleteXpCard } from '@/components/gamification/AthleteXpCard'
 import { AchievementsGrid } from '@/components/gamification/AchievementsGrid'
 
 export function ProfilePage() {
@@ -18,6 +19,9 @@ export function ProfilePage() {
 
   return (
     <div style={{ maxWidth: 820, margin: '0 auto' }}>
+      {/* NIVEL, PROGRESO Y ESCALAS DEL ATLETA */}
+      <AthleteXpCard stats={rpgStats} defaultExpanded />
+
       <div className="card">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
           <h2>👤 Tu Perfil de Atleta</h2>

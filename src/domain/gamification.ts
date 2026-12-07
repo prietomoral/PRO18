@@ -29,7 +29,7 @@ export const ATHLETE_RANKS: AthleteRank[] = [
   { id: 'hyrox-contender', title: 'Competidor Hyrox', icon: '⚡', minLevel: 10, color: '#eab308' },
   { id: 'iron-hybrid', title: 'Híbrido de Hierro', icon: '🛡️', minLevel: 15, color: '#a855f7' },
   { id: 'elite-pro18', title: 'Élite PRO 18', icon: '👑', minLevel: 22, color: '#f43f5e' },
-  { id: 'legend', title: 'Leyenda Sierra la Mesta', icon: '🏆', minLevel: 30, color: '#22c55e' },
+  { id: 'legend', title: 'Leyenda PRO 18', icon: '🏆', minLevel: 30, color: '#22c55e' },
 ]
 
 /** Calcula los XP ganados en una sesión individual */
