@@ -106,21 +106,23 @@ export function parseRunningSession(text: string, profile?: UserProfile | null):
     distanceKm = parseInt(mMatch[1], 10) / 1000
   }
 
+  // Detectar ritmo: "5:58/km", "5:58 km", "tiempo medio 5:58", "ritmo 5:58", "media de 5:58", "a 5:58"
   const paceMatch = lower.match(
-    /(?:ritmo\s*(?:medio\s*)?(?:de\s*)?|media\s*(?:de\s*)?|a\s+)(\d{1,2})\s*[:'.,]\s*(\d{2})(?:\s*(?:\/km|el\s*km|por\s*km|min\/km))?\b|\b(\d{1,2})\s*[:'.,]\s*(\d{2})\s*(?:\/km|el\s*km|por\s*km|min\/km)\b/
+    /(?:(?:ritmo|tiempo)\s*(?:medio\s*)?(?:de\s*)?|media\s*(?:de\s*)?|a\s+)(\d{1,2})\s*[:'.,]\s*(\d{2})(?:\s*(?:\/km|el\s*km|por\s*km|min\/km|km))?\b|\b(\d{1,2})\s*[:'.,]\s*(\d{2})\s*(?:\/km|el\s*km|por\s*km|min\/km|km)\b/
   )
 
+  // Detectar tiempo total explícito: "1h 42m", "1:42:10", "en 29:50", "tiempo total 29:50"
   const hmsMatch = lower.match(/\b(\d{1,2})\s*h(?:oras?)?\s*(\d{1,2})\s*(?:m|min)?(?:\s*(\d{1,2})\s*s)?\b/)
-  const clockTotalMatch = !paceMatch
-    ? lower.match(/(?:en\s+|tiempo\s*(?:total\s*)?(?:de\s*)?)(\d{1,2}):(\d{2})(?::(\d{2}))?\b/)
-    : null
+  const clockTotalMatch = lower.match(
+    /(?:en\s+|tiempo\s*(?:total\s*)?(?:de\s*)?|tard[eé]\s+)(\d{1,2}):(\d{2})(?::(\d{2}))?\b/
+  )
   const minOnlyMatch = lower.match(/\b(\d{1,3})\s*(?:min|minutos)\b/)
 
   if (distanceKm <= 0 && !paceMatch && !hmsMatch && !clockTotalMatch && !minOnlyMatch) {
     return null
   }
 
-  let paceSecPerKm = 330
+  let paceSecPerKm = 330 // 5:30/km por defecto solo si el atleta no da ni ritmo ni tiempo
   let hasExplicitPace = false
 
   if (paceMatch) {
@@ -142,7 +144,11 @@ export function parseRunningSession(text: string, profile?: UserProfile | null):
     const p1 = parseInt(clockTotalMatch[1], 10)
     const p2 = parseInt(clockTotalMatch[2], 10)
     const p3 = clockTotalMatch[3] ? parseInt(clockTotalMatch[3], 10) : null
-    durationSec = p3 !== null ? p1 * 3600 + p2 * 60 + p3 : p1 * 60 + p2
+    const candidateSec = p3 !== null ? p1 * 3600 + p2 * 60 + p3 : p1 * 60 + p2
+    // Solo tratar como tiempo total si no es el mismo número ya detectado como ritmo
+    if (!hasExplicitPace || candidateSec !== paceSecPerKm) {
+      durationSec = candidateSec
+    }
   } else if (minOnlyMatch && !hasExplicitPace) {
     durationSec = parseInt(minOnlyMatch[1], 10) * 60
   }
@@ -174,8 +180,9 @@ export function parseRunningSession(text: string, profile?: UserProfile | null):
   const paceMinPerKm = +(paceSecPerKm / 60).toFixed(2)
   const durationMin = Math.max(1, Math.round(durationSec / 60))
 
+  // Coste energético fisiológico estándar de carrera (~1.03 kcal/kg/km) con ajuste suave por ritmo
   const speedIntensity =
-    paceSecPerKm <= 250 ? 1.15 : paceSecPerKm <= 300 ? 1.08 : paceSecPerKm <= 370 ? 1.0 : 0.92
+    paceSecPerKm <= 270 ? 1.05 : paceSecPerKm <= 375 ? 1.0 : 0.95
   const elevationBonusKcal = elevationGainM ? Math.round((elevationGainM / 100) * weightKg * 0.15) : 0
   const kcal = Math.max(40, Math.round(distanceKm * weightKg * 1.03 * speedIntensity) + elevationBonusKcal)
 
