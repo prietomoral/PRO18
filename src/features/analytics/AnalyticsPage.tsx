@@ -34,6 +34,22 @@ function formatExerciseLabel(key: string): string {
     .replace(/\b\w/g, (l) => l.toUpperCase())
 }
 
+function getWorkoutTonnageKg(w: {
+  tonnage?: number
+  weights?: Record<string, number>
+  repsMap?: Record<string, number>
+}): number {
+  if ((w.tonnage || 0) > 0) return w.tonnage!
+  const entries = Object.entries(w.weights || {}).filter(([, kg]) => (kg ?? 0) > 0)
+  if (entries.length === 0) return 0
+  return Math.round(
+    entries.reduce((sum, [ex, kg]) => {
+      const reps = w.repsMap?.[ex] || 15
+      return sum + kg * reps
+    }, 0)
+  )
+}
+
 export function AnalyticsPage() {
   const { user } = useAuthStore()
   const { workouts } = useWorkoutStore()
@@ -53,13 +69,15 @@ export function AnalyticsPage() {
   // 1. EVOLUCIÓN GENERAL (SEMANAL / MENSUAL / ANUAL)
   // ---------------------------------------------------------------------------
   const periodStats = useMemo(() => {
-    const now = new Date()
+    const todayMidday = new Date()
+    todayMidday.setHours(12, 0, 0, 0)
     const daysLimit = period === 'week' ? 7 : period === 'month' ? 30 : 365
-    const filtered = myWorkouts.filter(
-      (w) => (now.getTime() - new Date(w.date + 'T12:00:00').getTime()) / 86400000 <= daysLimit
-    )
+    const filtered = myWorkouts.filter((w) => {
+      const diffDays = (todayMidday.getTime() - new Date(w.date + 'T12:00:00').getTime()) / 86400000
+      return diffDays >= -1 && diffDays <= daysLimit
+    })
     const sumKcal = filtered.reduce((s, w) => s + w.kcal, 0)
-    const sumTon = filtered.reduce((s, w) => s + (w.tonnage || 0), 0)
+    const sumTon = filtered.reduce((s, w) => s + getWorkoutTonnageKg(w), 0)
     const recentBars = [...filtered].reverse().slice(-8)
     const maxKcal = Math.max(...recentBars.map((w) => w.kcal), 500)
     return { filtered, sumKcal, sumTon, recentBars, maxKcal }
@@ -326,13 +344,9 @@ export function AnalyticsPage() {
         const entries = Object.entries(w.weights || {}).filter(([, kg]) => (kg ?? 0) > 0)
 
         if (selectedExercise === 'ALL') {
-          if (entries.length === 0 && (w.tonnage || 0) <= 0) return null
+          const totalTon = getWorkoutTonnageKg(w)
           const maxKg = entries.length > 0 ? Math.max(...entries.map(([, kg]) => kg)) : 0
-          const fallbackTon = entries.reduce((sum, [ex, kg]) => {
-            const reps = w.repsMap?.[ex] || 15
-            return sum + kg * reps
-          }, 0)
-          const totalTon = (w.tonnage || 0) > 0 ? w.tonnage : Math.round(fallbackTon)
+          if (totalTon <= 0 && maxKg <= 0) return null
           return { date: w.date.slice(5), tonnage: totalTon, maxKg }
         }
 
@@ -383,7 +397,11 @@ export function AnalyticsPage() {
             <div className="equiv-lbl">Calorías quemadas (kcal)</div>
           </div>
           <div className="equiv-box">
-            <div className="equiv-val">{(periodStats.sumTon / 1000).toFixed(1)} t</div>
+            <div className="equiv-val">
+              {periodStats.sumTon >= 1000
+                ? `${(periodStats.sumTon / 1000).toFixed(2)} t`
+                : `${periodStats.sumTon.toLocaleString('es-ES')} kg`}
+            </div>
             <div className="equiv-lbl">Tonelaje acumulado</div>
           </div>
         </div>

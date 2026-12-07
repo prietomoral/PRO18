@@ -556,8 +556,9 @@ export function LogWorkoutPage() {
       const { enrichedText, finalWeights, newMaxRecords } = buildEnrichedWorkoutData(trimmed)
 
       // 1. Primero reconocimiento local (instantáneo y exacto)
+      // 1. Primero reconocimiento local (instantáneo y exacto)
       const matched = parseWorkoutText(enrichedText)
-      let metrics
+      let metrics: ReturnType<typeof computeWorkoutMetrics> | undefined
       let aiFallbackNotice: string | null = null
       let aiFeedbackText: string | null = null
 
@@ -625,6 +626,15 @@ export function LogWorkoutPage() {
             repsMap: {},
             profile,
           })
+        }
+      }
+
+     if (metrics && (metrics.tonnage || 0) <= 0) {
+        const estimatedTon = Object.entries(finalWeights)
+          .filter(([, kg]) => kg > 0)
+          .reduce((sum, [key, kg]) => sum + kg * (metrics?.repsMap?.[key] || 15), 0)
+        if (estimatedTon > 0) {
+          metrics = { ...metrics, tonnage: Math.round(estimatedTon) }
         }
       }
 
