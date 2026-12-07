@@ -4,6 +4,7 @@ import { getProfileMetabolicFactor } from '@/domain/workoutCalculator'
 import { computeGamificationStats } from '@/domain/gamification'
 import { computeAchievements } from '@/domain/achievements'
 import { ProfileForm } from './ProfileForm'
+import { PrivacySettingsCard } from './PrivacySettingsCard'
 import { ChangePasswordCard } from './ChangePasswordCard'
 import { AthleteXpCard } from '@/components/gamification/AthleteXpCard'
 import { AchievementsGrid } from '@/components/gamification/AchievementsGrid'
@@ -49,6 +50,9 @@ export function ProfilePage() {
 
         <ProfileForm />
       </div>
+
+      {/* CONTROL DE PRIVACIDAD EN GRUPOS */}
+      <PrivacySettingsCard />
 
       {/* CAMBIO DE CONTRASEÑA Y RECUPERACIÓN */}
       <ChangePasswordCard />
