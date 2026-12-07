@@ -556,7 +556,6 @@ export function LogWorkoutPage() {
       const { enrichedText, finalWeights, newMaxRecords } = buildEnrichedWorkoutData(trimmed)
 
       // 1. Primero reconocimiento local (instantáneo y exacto)
-      // 1. Primero reconocimiento local (instantáneo y exacto)
       const matched = parseWorkoutText(enrichedText)
       let metrics: ReturnType<typeof computeWorkoutMetrics> | undefined
       let aiFallbackNotice: string | null = null
@@ -629,7 +628,7 @@ export function LogWorkoutPage() {
         }
       }
 
-     if (metrics && (metrics.tonnage || 0) <= 0) {
+      if (metrics && (metrics.tonnage || 0) <= 0) {
         const estimatedTon = Object.entries(finalWeights)
           .filter(([, kg]) => kg > 0)
           .reduce((sum, [key, kg]) => sum + kg * (metrics?.repsMap?.[key] || 15), 0)
@@ -1078,7 +1077,7 @@ export function LogWorkoutPage() {
           </button>
         </div>
 
-        {/* COLUMNA DERECHA: RESUMEN, FEEDBACK PERSISTENTE DEL ENTRENADOR Y MAPA ANATÓMICO */}
+        {/* COLUMNA DERECHA: RESUMEN JERARQUIZADO SEGÚN PRIORIDAD DEL ATLETA */}
         <div className="card">
           <h2 style={{ marginBottom: 14 }}>🔥 Resumen de la Sesión</h2>
 
@@ -1087,184 +1086,218 @@ export function LogWorkoutPage() {
               Dicta o escribe tu carrera, sesión de calistenia o WOD para calcular calorías según tu perfil ({profile?.weightKg ?? 75} kg), recibir feedback del entrenador y ver el mapa muscular.
             </div>
           ) : (
-            <div>
-              <div
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'flex-start',
-                  gap: 10,
-                  borderBottom: '1px solid var(--border)',
-                  paddingBottom: 14,
-                  marginBottom: 16,
-                }}
-              >
+            (() => {
+              const displayTonnage =
+                (displayedWorkout.tonnage || 0) > 0
+                  ? displayedWorkout.tonnage
+                  : Math.round(
+                      Object.entries((displayedWorkout.weights ?? {}) as Record<string, number>)
+                        .filter(([, kg]) => kg > 0)
+                        .reduce((sum, [k, kg]) => sum + kg * (displayedWorkout.repsMap?.[k] || 15), 0)
+                    )
+
+              const recordWeightsEntries = selectedWeightsEntries.filter(([k, kg]) => {
+                if (kg <= 0) return false
+                const allTimeMax = historicalMaxWeights[k] ?? 0
+                return kg >= allTimeMax
+              })
+
+              return (
                 <div>
-                  <div style={{ fontSize: '0.8rem', color: 'var(--accent)', fontWeight: 800 }}>
-                    📅 {displayedWorkout.date}
+                  {/* 1. CABECERA: FECHA Y BOTÓN BORRAR */}
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: 10,
+                      marginBottom: 12,
+                    }}
+                  >
+                    <div style={{ fontSize: '0.86rem', color: 'var(--accent)', fontWeight: 800 }}>
+                      📅 {displayedWorkout.date}
+                    </div>
+                    {displayedWorkout.userId === user?.id && (
+                      <button
+                        type="button"
+                        className="btn-danger"
+                        onClick={() => handleDelete(displayedWorkout.id)}
+                      >
+                        🗑️ Borrar
+                      </button>
+                    )}
                   </div>
-                  <div style={{ fontSize: '0.95rem', marginTop: 4, lineHeight: 1.4 }}>
-                    {displayedWorkout.rawText}
-                  </div>
-                  {displayedWorkout.tonnage > 0 && (
-                    <div style={{ fontSize: '0.82rem', color: 'var(--green)', fontWeight: 800, marginTop: 6 }}>
-                      🏋️ Tonelaje total levantado: {displayedWorkout.tonnage.toLocaleString('es-ES')} kg
+
+                  {/* 2. FEEDBACK DEL ENTRENADOR (LO PRIMERO Y MÁS RELEVANTE) */}
+                  {activeCoachFeedback && (
+                    <div
+                      style={{
+                        background: 'rgba(249, 115, 22, 0.09)',
+                        border: '1px solid rgba(249, 115, 22, 0.35)',
+                        borderRadius: 12,
+                        padding: '12px 14px',
+                        marginBottom: 14,
+                        fontSize: '0.88rem',
+                        lineHeight: 1.45,
+                      }}
+                    >
+                      <div style={{ fontWeight: 800, color: 'var(--accent)', fontSize: '0.78rem', marginBottom: 4, textTransform: 'uppercase' }}>
+                        🧠 Feedback del Entrenador
+                      </div>
+                      <div style={{ color: 'var(--text)' }}>{activeCoachFeedback}</div>
                     </div>
                   )}
-                  {selectedWeightsEntries.length > 0 && (
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
-                      {selectedWeightsEntries.map(([k, kg]) => {
-                        const rule = weightedRules.find((r) => r.key === k)
-                        const label = rule?.label ?? k
-                        const allTimeMax = historicalMaxWeights[k] ?? 0
-                        const isBandAssist = kg < 0
-                        const prefix = rule?.isBodyweightLoad && kg > 0 ? '+' : ''
+
+                  {/* 3. CALORÍAS, TONELAJE (SI LO HAY), HAMBURGUESAS Y CERVEZAS */}
+                  <div className="equiv-boxes">
+                    <div className="equiv-box">
+                      <div className="equiv-val">{displayedWorkout.kcal}</div>
+                      <div className="equiv-lbl">Calorías (kcal)</div>
+                    </div>
+                    {displayTonnage > 0 && (
+                      <div className="equiv-box">
+                        <div className="equiv-val" style={{ color: 'var(--green)' }}>
+                          {displayTonnage >= 1000
+                            ? `${(displayTonnage / 1000).toFixed(2)} t`
+                            : `${displayTonnage.toLocaleString('es-ES')} kg`}
+                        </div>
+                        <div className="equiv-lbl">🏋️ Tonelaje</div>
+                      </div>
+                    )}
+                    <div className="equiv-box">
+                      <div className="equiv-val">{displayedWorkout.burgers.toFixed(1)}</div>
+                      <div className="equiv-lbl">🍔 Hamburguesas</div>
+                    </div>
+                    <div className="equiv-box">
+                      <div className="equiv-val">{displayedWorkout.beers.toFixed(1)}</div>
+                      <div className="equiv-lbl">🍺 Cervezas</div>
+                    </div>
+                  </div>
+
+                  {/* 4. MÚSCULOS IMPLICADOS + MAPA ANATÓMICO */}
+                  <div style={{ marginTop: 18 }}>
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        flexWrap: 'wrap',
+                        gap: 8,
+                        marginBottom: 10,
+                      }}
+                    >
+                      <h4 style={{ fontSize: '0.84rem', color: 'var(--muted)', margin: 0 }}>
+                        Músculos implicados
+                      </h4>
+                      <div
+                        style={{
+                          fontSize: '0.75rem',
+                          color: 'var(--muted)',
+                          display: 'flex',
+                          gap: 10,
+                        }}
+                      >
+                        <span>🔴 Alto</span>
+                        <span>🟠 Medio</span>
+                        <span>🟡 Bajo</span>
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 14 }}>
+                      {sortedMuscles.map(([mKey, lvl]) => {
+                        const dotColor = lvl === 3 ? '#ef4444' : lvl === 2 ? '#f97316' : '#eab308'
                         return (
                           <span
-                            key={k}
+                            key={mKey}
                             style={{
-                              fontSize: '0.75rem',
-                              fontWeight: 700,
-                              padding: '3px 8px',
-                              borderRadius: 6,
-                              background: isBandAssist
-                                ? 'rgba(59, 130, 246, 0.14)'
-                                : 'rgba(34, 197, 94, 0.14)',
-                              border: isBandAssist
-                                ? '1px solid rgba(59, 130, 246, 0.35)'
-                                : '1px solid rgba(34, 197, 94, 0.35)',
-                              color: isBandAssist ? '#2563eb' : '#15803d',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 6,
+                              background: 'var(--surface-2)',
+                              border: '1px solid var(--border)',
+                              padding: '5px 10px',
+                              borderRadius: 8,
+                              fontSize: '0.8rem',
                             }}
                           >
-                            {isBandAssist
-                              ? `🪢 ${label}: ${kg} kg (Asistida con goma)`
-                              : `🏅 ${label}: ${prefix}${kg} kg${allTimeMax > 0 ? ` (RM / Máx: ${prefix}${allTimeMax} kg)` : ''}`}
+                            <span
+                              style={{
+                                width: 9,
+                                height: 9,
+                                borderRadius: '50%',
+                                background: dotColor,
+                                display: 'inline-block',
+                              }}
+                            />
+                            {MUSCLE_NAMES[mKey] || mKey}
                           </span>
                         )
                       })}
                     </div>
-                  )}
-                </div>
-                {displayedWorkout.userId === user?.id && (
-                  <button
-                    type="button"
-                    className="btn-danger"
-                    onClick={() => handleDelete(displayedWorkout.id)}
-                  >
-                    🗑️ Borrar
-                  </button>
-                )}
-              </div>
 
-              {/* FEEDBACK PERSISTENTE DEL ENTRENADOR */}
-              {activeCoachFeedback && (
-                <div
-                  style={{
-                    background: 'rgba(249, 115, 22, 0.09)',
-                    border: '1px solid rgba(249, 115, 22, 0.35)',
-                    borderRadius: 12,
-                    padding: '11px 14px',
-                    marginBottom: 14,
-                    fontSize: '0.86rem',
-                    lineHeight: 1.45,
-                  }}
-                >
-                  <div style={{ fontWeight: 800, color: 'var(--accent)', fontSize: '0.78rem', marginBottom: 3, textTransform: 'uppercase' }}>
-                    🧠 Feedback del Entrenador
+                    <div
+                      style={{
+                        textAlign: 'center',
+                        background: 'var(--bg)',
+                        padding: '16px 12px',
+                        borderRadius: 14,
+                        border: '1px solid var(--border)',
+                      }}
+                    >
+                      <BodyHeatmapSvg muscles={displayedWorkout.muscles} />
+                    </div>
                   </div>
-                  <div style={{ color: 'var(--text)' }}>{activeCoachFeedback}</div>
-                </div>
-              )}
 
-              <div className="equiv-boxes">
-                <div className="equiv-box">
-                  <div className="equiv-val">{displayedWorkout.kcal}</div>
-                  <div className="equiv-lbl">Calorías (kcal)</div>
-                </div>
-                <div className="equiv-box">
-                  <div className="equiv-val">{displayedWorkout.burgers.toFixed(1)}</div>
-                  <div className="equiv-lbl">🍔 Hamburguesas</div>
-                </div>
-                <div className="equiv-box">
-                  <div className="equiv-val">{displayedWorkout.beers.toFixed(1)}</div>
-                  <div className="equiv-lbl">🍺 Cervezas</div>
-                </div>
-              </div>
+                  {/* 5. PESOS MÁXIMOS SI SE IGUALAN O SUPERAN */}
+                  {recordWeightsEntries.length > 0 && (
+                    <div style={{ marginTop: 16 }}>
+                      <h4 style={{ fontSize: '0.82rem', color: 'var(--muted)', marginBottom: 8 }}>
+                        🏆 Pesos máximos alcanzados
+                      </h4>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                        {recordWeightsEntries.map(([k, kg]) => {
+                          const rule = weightedRules.find((r) => r.key === k)
+                          const label = rule?.label ?? k
+                          const prefix = rule?.isBodyweightLoad && kg > 0 ? '+' : ''
+                          return (
+                            <span
+                              key={k}
+                              style={{
+                                fontSize: '0.78rem',
+                                fontWeight: 800,
+                                padding: '5px 10px',
+                                borderRadius: 8,
+                                background: 'rgba(34, 197, 94, 0.14)',
+                                border: '1px solid rgba(34, 197, 94, 0.35)',
+                                color: '#15803d',
+                              }}
+                            >
+                              🏅 {label}: {prefix}{kg} kg (Máximo)
+                            </span>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  )}
 
-              {/* MÚSCULOS IMPLICADOS + MAPA ANATÓMICO */}
-              <div style={{ marginTop: 18 }}>
-                <div
-                  style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    flexWrap: 'wrap',
-                    gap: 8,
-                    marginBottom: 10,
-                  }}
-                >
-                  <h4 style={{ fontSize: '0.84rem', color: 'var(--muted)', margin: 0 }}>
-                    Músculos implicados
-                  </h4>
+                  {/* 6. AL FINAL: ENTRENAMIENTO REGISTRADO */}
                   <div
                     style={{
-                      fontSize: '0.75rem',
-                      color: 'var(--muted)',
-                      display: 'flex',
-                      gap: 10,
+                      marginTop: 18,
+                      paddingTop: 14,
+                      borderTop: '1px solid var(--border)',
                     }}
                   >
-                    <span>🔴 Alto</span>
-                    <span>🟠 Medio</span>
-                    <span>🟡 Bajo</span>
+                    <div style={{ fontSize: '0.76rem', fontWeight: 800, color: 'var(--muted)', marginBottom: 4, textTransform: 'uppercase' }}>
+                      📝 Entrenamiento registrado
+                    </div>
+                    <div style={{ fontSize: '0.88rem', color: 'var(--muted)', lineHeight: 1.45 }}>
+                      {displayedWorkout.rawText}
+                    </div>
                   </div>
                 </div>
-
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 14 }}>
-                  {sortedMuscles.map(([mKey, lvl]) => {
-                    const dotColor = lvl === 3 ? '#ef4444' : lvl === 2 ? '#f97316' : '#eab308'
-                    return (
-                      <span
-                        key={mKey}
-                        style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: 6,
-                          background: 'var(--surface-2)',
-                          border: '1px solid var(--border)',
-                          padding: '5px 10px',
-                          borderRadius: 8,
-                          fontSize: '0.8rem',
-                        }}
-                      >
-                        <span
-                          style={{
-                            width: 9,
-                            height: 9,
-                            borderRadius: '50%',
-                            background: dotColor,
-                            display: 'inline-block',
-                          }}
-                        />
-                        {MUSCLE_NAMES[mKey] || mKey}
-                      </span>
-                    )
-                  })}
-                </div>
-
-                <div
-                  style={{
-                    textAlign: 'center',
-                    background: 'var(--bg)',
-                    padding: '16px 12px',
-                    borderRadius: 14,
-                    border: '1px solid var(--border)',
-                  }}
-                >
-                  <BodyHeatmapSvg muscles={displayedWorkout.muscles} />
-                </div>
-              </div>
-            </div>
+              )
+            })()
           )}
         </div>
       </div>

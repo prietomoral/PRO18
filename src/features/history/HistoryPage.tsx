@@ -30,12 +30,35 @@ function formatExerciseLabel(key: string): string {
     .replace(/\b\w/g, (l) => l.toUpperCase())
 }
 
+function detectDisciplineBadge(w: WorkoutSession): { label: string; color: string; bg: string } {
+  const txt = w.rawText.toLowerCase()
+  const hasWeights = Object.values(w.weights || {}).some((kg) => kg > 0) || (w.tonnage || 0) > 0
+
+  if (/hyrox|sled\s*push|sled\s*pull|farmers?\s*carry|sandbag/i.test(txt)) {
+    return { label: '🔥 Hyrox', color: '#ea580c', bg: 'rgba(249, 115, 22, 0.14)' }
+  }
+  if (/amrap|emom|for\s*time|wod|metcon|wall\s*balls?|thrusters?|snatch|clean|burpees?/i.test(txt)) {
+    return { label: '⚡ Cross Training', color: '#f97316', bg: 'rgba(249, 115, 22, 0.14)' }
+  }
+  if (/calistenia|dominadas?|pull\s*ups?|fondos?|dips?|muscle\s*ups?|flexiones|push\s*ups?|l-sit|handstand|pino/i.test(txt) && !hasWeights) {
+    return { label: '🤸 Calistenia', color: '#16a34a', bg: 'rgba(34, 197, 94, 0.14)' }
+  }
+  if (/\b(run|running|correr|corriendo|carrera|trote|series|km)\b/i.test(txt) && !hasWeights) {
+    return { label: '🏃 Running', color: '#2563eb', bg: 'rgba(59, 130, 246, 0.14)' }
+  }
+  if (hasWeights || /sentadilla|squat|peso\s*muerto|deadlift|press/i.test(txt)) {
+    return { label: '🏋️ Fuerza / Cross', color: '#9333ea', bg: 'rgba(168, 85, 247, 0.14)' }
+  }
+  return { label: '💪 Entreno', color: 'var(--accent)', bg: 'rgba(249, 115, 22, 0.12)' }
+}
+
 export function HistoryPage() {
   const navigate = useNavigate()
   const { user } = useAuthStore()
   const { workouts, setSelectedWorkout, deleteWorkout } = useWorkoutStore()
   const [search, setSearch] = useState('')
   const [activeTab, setActiveTab] = useState<'sessions' | 'prs'>('sessions')
+  const [expandedId, setExpandedId] = useState<string | null>(null)
 
   const myWorkouts = workouts.filter((w) => w.userId === user?.id)
 
@@ -53,10 +76,16 @@ export function HistoryPage() {
   const filteredWorkouts = myWorkouts.filter(
     (w) =>
       w.rawText.toLowerCase().includes(search.toLowerCase()) ||
-      w.date.includes(search)
+      w.date.includes(search) ||
+      detectDisciplineBadge(w).label.toLowerCase().includes(search.toLowerCase())
   )
 
-  function handleInspectWorkout(w: WorkoutSession) {
+  function handleToggleExpand(id: string) {
+    setExpandedId((prev) => (prev === id ? null : id))
+  }
+
+  function handleOpenInSummary(e: React.MouseEvent, w: WorkoutSession) {
+    e.stopPropagation()
     setSelectedWorkout(w)
     navigate('/registrar')
   }
@@ -64,11 +93,12 @@ export function HistoryPage() {
   async function handleDelete(e: React.MouseEvent, id: string) {
     e.stopPropagation()
     await deleteWorkout(id)
+    if (expandedId === id) setExpandedId(null)
   }
 
   return (
     <div>
-      {/* SELECTOR DE SUB-PESTAÑAS PARA NO MEZCLAR HISTORIAL Y RÉCORDS */}
+      {/* SELECTOR DE SUB-PESTAÑAS */}
       <div
         style={{
           display: 'flex',
@@ -120,12 +150,12 @@ export function HistoryPage() {
         <div className="card">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
             <h2>📋 Historial ({myWorkouts.length})</h2>
-            <span className="brand-pill">TUS SESIONES</span>
+            <span className="brand-pill">TOCA PARA VER DETALLE</span>
           </div>
 
           <input
             type="text"
-            placeholder="Buscar por ejercicio, fecha (2026-...) o texto..."
+            placeholder="Buscar por fecha, tipo (Cross, Calistenia, Running) o ejercicio..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
@@ -139,74 +169,158 @@ export function HistoryPage() {
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
               {filteredWorkouts.map((w) => {
+                const isExpanded = expandedId === w.id
+                const badge = detectDisciplineBadge(w)
                 const weightTags = Object.entries(w.weights || {})
-                  .filter(([, kg]) => kg > 0)
-                  .map(([name, kg]) => `${formatExerciseLabel(name)}: ${kg} kg`)
+                  .filter(([, kg]) => kg !== 0)
+                  .map(([name, kg]) => `${formatExerciseLabel(name)}: ${kg > 0 ? kg : kg} kg`)
+
+                const effectiveTonnage =
+                  (w.tonnage || 0) > 0
+                    ? w.tonnage
+                    : Math.round(
+                        Object.entries(w.weights || {})
+                          .filter(([, kg]) => kg > 0)
+                          .reduce((sum, [ex, kg]) => sum + kg * (w.repsMap?.[ex] || 15), 0)
+                      )
 
                 return (
                   <div
                     key={w.id}
-                    onClick={() => handleInspectWorkout(w)}
+                    onClick={() => handleToggleExpand(w.id)}
                     style={{
                       background: 'var(--surface-2)',
-                      border: '1px solid var(--border)',
+                      border: `1px solid ${isExpanded ? 'var(--accent)' : 'var(--border)'}`,
                       borderRadius: 12,
                       padding: '12px 14px',
                       cursor: 'pointer',
+                      transition: 'border-color 0.15s ease',
                     }}
                   >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                      <span style={{ fontSize: '0.8rem', fontWeight: 800, color: 'var(--accent)' }}>
-                        📅 {w.date}
-                      </span>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                        <span style={{ fontSize: '0.82rem', fontWeight: 800 }}>
-                          🔥 {w.kcal} kcal · 🍔 {w.burgers.toFixed(1)} · 🍺 {w.beers.toFixed(1)}
+                    {/* VISTA COMPACTA: FECHA · DISCIPLINA · CALORÍAS */}
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: 8,
+                        flexWrap: 'wrap',
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        <span style={{ fontSize: '0.84rem', fontWeight: 800, color: 'var(--text)' }}>
+                          📅 {w.date}
                         </span>
-                        <button
-                          type="button"
-                          className="btn-danger"
-                          style={{ padding: '4px 8px', fontSize: '0.72rem' }}
-                          onClick={(e) => handleDelete(e, w.id)}
+                        <span
+                          style={{
+                            fontSize: '0.75rem',
+                            fontWeight: 800,
+                            padding: '3px 9px',
+                            borderRadius: 99,
+                            background: badge.bg,
+                            color: badge.color,
+                          }}
                         >
-                          🗑️
-                        </button>
+                          {badge.label}
+                        </span>
+                      </div>
+
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                        <span style={{ fontSize: '0.86rem', fontWeight: 800, color: 'var(--accent)' }}>
+                          🔥 {w.kcal} kcal
+                        </span>
+                        <span style={{ fontSize: '0.78rem', color: 'var(--muted)', fontWeight: 800 }}>
+                          {isExpanded ? '▲' : '▼'}
+                        </span>
                       </div>
                     </div>
 
-                    <div style={{ fontSize: '0.9rem', lineHeight: 1.4 }}>{w.rawText}</div>
+                    {/* DETALLE DESPLEGABLE AL PINCHAR */}
+                    {isExpanded && (
+                      <div
+                        style={{
+                          marginTop: 12,
+                          paddingTop: 12,
+                          borderTop: '1px solid var(--border)',
+                        }}
+                      >
+                        <div style={{ fontSize: '0.88rem', lineHeight: 1.45, marginBottom: 10 }}>
+                          {w.rawText}
+                        </div>
 
-                    {(weightTags.length > 0 || w.tonnage > 0) && (
-                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 8 }}>
-                        {w.tonnage > 0 && (
+                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 12 }}>
                           <span
                             style={{
-                              fontSize: '0.74rem',
-                              fontWeight: 800,
-                              color: 'var(--green)',
-                              background: 'rgba(16,185,129,0.12)',
-                              padding: '3px 8px',
-                              borderRadius: 6,
-                            }}
-                          >
-                            🏋️ {w.tonnage.toLocaleString('es-ES')} kg totales
-                          </span>
-                        )}
-                        {weightTags.map((tag) => (
-                          <span
-                            key={tag}
-                            style={{
-                              fontSize: '0.74rem',
-                              color: 'var(--text)',
+                              fontSize: '0.75rem',
+                              fontWeight: 700,
                               background: 'var(--bg)',
-                              padding: '3px 8px',
+                              padding: '4px 8px',
                               borderRadius: 6,
                               border: '1px solid var(--border)',
                             }}
                           >
-                            {tag}
+                            🍔 {w.burgers.toFixed(1)} · 🍺 {w.beers.toFixed(1)}
                           </span>
-                        ))}
+
+                          {effectiveTonnage > 0 && (
+                            <span
+                              style={{
+                                fontSize: '0.75rem',
+                                fontWeight: 800,
+                                color: 'var(--green)',
+                                background: 'rgba(16,185,129,0.12)',
+                                padding: '4px 8px',
+                                borderRadius: 6,
+                              }}
+                            >
+                              🏋️ {effectiveTonnage.toLocaleString('es-ES')} kg totales
+                            </span>
+                          )}
+
+                          {weightTags.map((tag) => (
+                            <span
+                              key={tag}
+                              style={{
+                                fontSize: '0.75rem',
+                                color: 'var(--text)',
+                                background: 'var(--bg)',
+                                padding: '4px 8px',
+                                borderRadius: 6,
+                                border: '1px solid var(--border)',
+                              }}
+                            >
+                              {tag}
+                            </span>
+                          ))}
+                        </div>
+
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                          <button
+                            type="button"
+                            onClick={(e) => handleOpenInSummary(e, w)}
+                            style={{
+                              background: 'rgba(249, 115, 22, 0.14)',
+                              border: '1px solid var(--accent)',
+                              color: 'var(--accent)',
+                              padding: '6px 12px',
+                              borderRadius: 8,
+                              fontSize: '0.78rem',
+                              fontWeight: 800,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            🧬 Ver mapa muscular y feedback
+                          </button>
+
+                          <button
+                            type="button"
+                            className="btn-danger"
+                            style={{ padding: '6px 10px', fontSize: '0.76rem' }}
+                            onClick={(e) => handleDelete(e, w.id)}
+                          >
+                            🗑️ Borrar
+                          </button>
+                        </div>
                       </div>
                     )}
                   </div>
