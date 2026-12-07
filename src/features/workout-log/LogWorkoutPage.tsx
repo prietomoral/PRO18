@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { supabase } from '@/data/supabase'
 import { useAuthStore } from '@/features/auth/useAuthStore'
 import { useWorkoutStore } from './useWorkoutStore'
@@ -304,6 +304,8 @@ export function LogWorkoutPage() {
   const { workouts, selectedWorkout, addWorkout, deleteWorkout } = useWorkoutStore()
   const { exercises: catalogExercises, userRms, syncWeightsToRms } = useExercisesStore()
 
+  const summaryCardRef = useRef<HTMLDivElement | null>(null)
+
   const [date, setDate] = useState(getIsoDaysAgo(0))
   const [rawText, setRawText] = useState('')
   const [saving, setSaving] = useState(false)
@@ -523,7 +525,6 @@ export function LogWorkoutPage() {
     if (!skipPrompts && unfilledWeights) {
       setShowMissingPrompt(true)
       showBanner('💡 Completa el peso usado abajo para un cálculo exacto, o pulsa "Guardar igualmente".')
-      window.scrollTo({ top: 0, behavior: 'smooth' })
       return
     }
 
@@ -587,12 +588,11 @@ export function LogWorkoutPage() {
             const rawErr = String(aiData?.error || aiError?.message || '')
             const isOverloaded = /high demand|overloaded|429|503|quota/i.test(rawErr)
             aiFallbackNotice = isOverloaded
-              ? 'ℹ️ IA saturada en este momento: se guardó con análisis local.'
-              : 'ℹ️ IA no disponible: el entreno se guardó con análisis local.'
+              ? 'ℹ️ IA saturada: guardado con análisis local.'
+              : 'ℹ️ IA no disponible: guardado con análisis local.'
           }
         } catch {
-          aiFallbackNotice =
-            'ℹ️ Sin conexión con el servicio de IA: el entreno se guardó con análisis local.'
+          aiFallbackNotice = 'ℹ️ Sin conexión con IA: guardado con análisis local.'
         }
 
         // 3. Respaldo garantizado si la IA falló o estaba saturada
@@ -653,7 +653,7 @@ export function LogWorkoutPage() {
       }
 
       const extras: string[] = []
-      if (leveledUp) extras.push(`🎉 ¡SUBISTE AL NIVEL ${updatedStats.level} (${updatedStats.rank.title})!`)
+      if (leveledUp) extras.push(`🎉 ¡NIVEL ${updatedStats.level} (${updatedStats.rank.title})!`)
       if (syncedCatalogRms.length > 0) extras.push(`📚 ${syncedCatalogRms.join(' · ')}`)
       else if (newMaxRecords.length > 0) extras.push(`💪 ${newMaxRecords.join(' · ')}`)
       if (newPrs.length > 0) extras.push(`🏆 ${newPrs.join(' · ')}`)
@@ -666,17 +666,24 @@ export function LogWorkoutPage() {
       setCardioPaceOrTime('')
       setShowMissingPrompt(false)
 
-      const baseSuccess =
-        `✅ +${gainedXp} XP · ${saved.kcal} kcal` +
-        (saved.tonnage > 0 ? ` · ${saved.tonnage.toLocaleString('es-ES')} kg movidos` : '') +
-        (extras.length > 0 ? ` | ${extras.join(' · ')}` : '')
+      // Banner compacto: el análisis completo del Coach se ve directamente en el Resumen de la Sesión
+      const compactBanner = [
+        `✅ Guardado: +${gainedXp} XP · ${saved.kcal} kcal` +
+          (saved.tonnage > 0 ? ` · ${saved.tonnage.toLocaleString('es-ES')} kg` : ''),
+        ...extras,
+        aiFallbackNotice,
+      ]
+        .filter(Boolean)
+        .join(' · ')
 
-      showBanner(
-        [baseSuccess, `🧠 Coach: ${coachAdvice}`, aiFallbackNotice]
-          .filter(Boolean)
-          .join('\n')
-      )
-      window.scrollTo({ top: 0, behavior: 'smooth' })
+      showBanner(compactBanner)
+
+      // Desplaza suavemente hasta el Resumen de la Sesión (Feedback, Calorías, Tonelaje y Mapa)
+      requestAnimationFrame(() => {
+        setTimeout(() => {
+          summaryCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+        }, 80)
+      })
     } catch (err) {
       showBanner(`⚠️ Error al guardar: ${err instanceof Error ? err.message : 'Revisa la conexión con Supabase'}`)
       window.scrollTo({ top: 0, behavior: 'smooth' })
@@ -723,18 +730,17 @@ export function LogWorkoutPage() {
         <div
           style={{
             marginBottom: 14,
-            padding: '12px 16px',
+            padding: '10px 14px',
             borderRadius: 12,
             background: 'var(--surface-2)',
             border: '1px solid var(--accent)',
             fontWeight: 700,
-            fontSize: '0.9rem',
-            whiteSpace: 'pre-line',
-            lineHeight: 1.45,
+            fontSize: '0.86rem',
+            lineHeight: 1.4,
             display: 'flex',
             justifyContent: 'space-between',
-            alignItems: 'flex-start',
-            gap: 12,
+            alignItems: 'center',
+            gap: 10,
           }}
         >
           <span>{toastMsg}</span>
@@ -1029,8 +1035,15 @@ export function LogWorkoutPage() {
           </button>
         </div>
 
-        {/* COLUMNA DERECHA: RESUMEN JERARQUIZADO SEGÚN PRIORIDAD DEL ATLETA */}
-        <div className="card">
+        {/* COLUMNA DERECHA: RESUMEN JERARQUIZADO (AUTO-SCROLL AL GUARDAR) */}
+        <div
+          ref={summaryCardRef}
+          className="card"
+          style={{
+            scrollMarginTop: 16,
+            border: displayedWorkout ? '1px solid rgba(249, 115, 22, 0.45)' : undefined,
+          }}
+        >
           <h2 style={{ marginBottom: 14 }}>🔥 Resumen de la Sesión</h2>
 
           {!displayedWorkout ? (
