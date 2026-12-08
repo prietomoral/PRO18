@@ -1,8 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuthStore } from '@/features/auth/useAuthStore'
 import { useWorkoutStore } from '@/features/workout-log/useWorkoutStore'
-import { useExercisesStore } from '@/features/exercises/useExercisesStore'
 import { formatSecondsToClock } from '@/domain/workoutCalculator'
 import type { WorkoutSession } from '@/domain/types'
 
@@ -70,16 +69,9 @@ export function HistoryPage() {
   const navigate = useNavigate()
   const { user } = useAuthStore()
   const { workouts, setSelectedWorkout, deleteWorkout } = useWorkoutStore()
-  const { exercises, userRms, fetchCatalogAndRms } = useExercisesStore()
   const [search, setSearch] = useState('')
   const [activeTab, setActiveTab] = useState<'sessions' | 'prs'>('sessions')
   const [expandedId, setExpandedId] = useState<string | null>(null)
-
-  useEffect(() => {
-    if (user?.id && exercises.length === 0) {
-      fetchCatalogAndRms(user.id)
-    }
-  }, [user?.id, exercises.length, fetchCatalogAndRms])
 
   const myWorkouts = workouts.filter((w) => w.userId === user?.id)
 
@@ -94,20 +86,41 @@ export function HistoryPage() {
   })
   const prEntries = Object.entries(prs).sort((a, b) => b[1].weight - a[1].weight)
 
-  // Mejores marcas de tiempo en Running (desde user_exercise_rms)
-  const runningPrEntries = Object.values(userRms)
-    .filter((rm) => rm.bestTimeSec && rm.bestTimeSec > 0)
-    .map((rm) => {
-      const ex = exercises.find((e) => e.id === rm.exerciseId)
-      return {
-        id: rm.id,
-        name: ex?.name ?? 'Carrera',
-        bestTimeSec: rm.bestTimeSec!,
-        notes: rm.notes,
-        date: rm.updatedAt ? rm.updatedAt.split('T')[0] : '',
+  // Mejores marcas de tiempo en Running calculadas directamente desde el historial real
+  const bestRunsByDistance: Record<
+    string,
+    { id: string; name: string; bestTimeSec: number; paceFormatted: string; date: string }
+  > = {}
+
+  myWorkouts.forEach((w) => {
+    const rd = w.runningData
+    if (!rd || rd.distanceKm <= 0 || rd.durationSec <= 0) return
+
+    const bucket =
+      Math.abs(rd.distanceKm - 1) <= 0.05
+        ? 'Running 1K (1 km)'
+        : Math.abs(rd.distanceKm - 5) <= 0.15
+          ? 'Running 5K (5 km)'
+          : Math.abs(rd.distanceKm - 10) <= 0.25
+            ? 'Running 10K (10 km)'
+            : Math.abs(rd.distanceKm - 21.1) <= 0.4
+              ? 'Media Maratón (21.1 km)'
+              : `Running ${rd.distanceKm} km`
+
+    if (!bestRunsByDistance[bucket] || rd.durationSec < bestRunsByDistance[bucket].bestTimeSec) {
+      bestRunsByDistance[bucket] = {
+        id: `${bucket}-${w.id}`,
+        name: bucket,
+        bestTimeSec: rd.durationSec,
+        paceFormatted: rd.paceFormatted,
+        date: w.date,
       }
-    })
-    .sort((a, b) => a.bestTimeSec - b.bestTimeSec)
+    }
+  })
+
+  const runningPrEntries = Object.values(bestRunsByDistance).sort(
+    (a, b) => a.bestTimeSec - b.bestTimeSec
+  )
 
   const totalPrCount = prEntries.length + runningPrEntries.length
 
@@ -405,6 +418,7 @@ export function HistoryPage() {
                     display: 'flex',
                     justifyContent: 'space-between',
                     alignItems: 'center',
+                    gap: 12,
                     background: 'var(--surface-2)',
                     border: '1px solid rgba(59, 130, 246, 0.35)',
                     borderRadius: 12,
@@ -415,13 +429,29 @@ export function HistoryPage() {
                     <div style={{ fontWeight: 800, fontSize: '0.95rem' }}>
                       🏃 {rpr.name}
                     </div>
-                    <div style={{ fontSize: '0.76rem', color: 'var(--muted)' }}>
-                      {rpr.notes ? `${rpr.notes} · ` : ''}
-                      {rpr.date ? `Actualizado el ${rpr.date}` : ''}
+                    <div style={{ fontSize: '0.78rem', color: 'var(--muted)', marginTop: 2 }}>
+                      {rpr.date ? `Conseguido el ${rpr.date}` : ''}
                     </div>
                   </div>
-                  <div style={{ fontSize: '1.15rem', fontWeight: 900, color: '#2563eb' }}>
-                    {formatSecondsToClock(rpr.bestTimeSec)}
+
+                  <div style={{ textAlign: 'right', flexShrink: 0 }}>
+                    <div style={{ fontSize: '1.15rem', fontWeight: 900, color: '#2563eb', lineHeight: 1.1 }}>
+                      ⏱️ {formatSecondsToClock(rpr.bestTimeSec)}
+                    </div>
+                    <div
+                      style={{
+                        marginTop: 4,
+                        display: 'inline-block',
+                        fontSize: '0.84rem',
+                        fontWeight: 800,
+                        color: '#2563eb',
+                        background: 'rgba(59, 130, 246, 0.14)',
+                        padding: '2px 8px',
+                        borderRadius: 6,
+                      }}
+                    >
+                      ⚡ {rpr.paceFormatted}
+                    </div>
                   </div>
                 </div>
               ))}

@@ -346,7 +346,7 @@ export function computeWorkoutMetrics({
   }
 
   const metabolicFactor = getProfileMetabolicFactor(profile)
-  let rawKcal = 60
+  let rawKcal = 15
   let totalTonnage = 0
   const muscleRaw: Partial<Record<MuscleKey, number>> = {}
   const modalities: ModalityBreakdown = { M: 0, W: 0, G: 0, R: runInfo ? 1 : 0 }
@@ -393,7 +393,7 @@ export function computeWorkoutMetrics({
     muscleRaw.hamstrings = (muscleRaw.hamstrings || 0) + 1.5
   }
 
-  const totalKcal = Math.max(45, Math.round(rawKcal * metabolicFactor) + hybridRunKcal)
+  const totalKcal = Math.max(15, Math.round(rawKcal * metabolicFactor) + hybridRunKcal)
 
   const muscles: Partial<Record<MuscleKey, MuscleIntensity>> = {}
   Object.entries(muscleRaw).forEach(([m, score]) => {
