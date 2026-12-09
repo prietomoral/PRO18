@@ -60,6 +60,13 @@ const BASE_WEIGHTED_EXERCISES: WeightedExerciseRule[] = [
     isBodyweightLoad: true,
   },
   {
+    key: 'box_step_up',
+    label: 'Subidas al cajón (Box Step-Ups)',
+    pattern: /subidas?\s*(?:al\s*)?caj[oó]n|box\s*step[\s-]*ups?/i,
+    quickKg: [0, 10, 15, 20, 24, 30],
+    isBodyweightLoad: true,
+  },
+  {
     key: 'lunges',
     label: 'Zancadas / Lunges',
     pattern: /zancadas?|lunges?/i,
@@ -92,6 +99,30 @@ const BASE_WEIGHTED_EXERCISES: WeightedExerciseRule[] = [
 ]
 
 const PACE_PRESETS = ['3:30/km', '4:00/km', '4:30/km', '5:00/km', '5:30/km', '6:00/km']
+const COACH_FEEDBACK_STORAGE_KEY = 'wod_ai_feedback_v1'
+
+function getStoredAiFeedback(workoutId?: string): string | null {
+  if (!workoutId) return null
+  try {
+    const raw = localStorage.getItem(COACH_FEEDBACK_STORAGE_KEY)
+    if (!raw) return null
+    const map = JSON.parse(raw) as Record<string, string>
+    return map[workoutId] || null
+  } catch {
+    return null
+  }
+}
+
+function saveStoredAiFeedback(workoutId: string, feedback: string) {
+  try {
+    const raw = localStorage.getItem(COACH_FEEDBACK_STORAGE_KEY)
+    const map = raw ? (JSON.parse(raw) as Record<string, string>) : {}
+    map[workoutId] = feedback
+    localStorage.setItem(COACH_FEEDBACK_STORAGE_KEY, JSON.stringify(map))
+  } catch {
+    // ignorar errores de cuota en storage
+  }
+}
 
 function getIsoDaysAgo(days: number): string {
   const d = new Date()
@@ -111,11 +142,20 @@ function formatSignedKg(kg: number, isBodyweightLoad?: boolean): string {
 }
 
 function buildCoachFeedback(session: WorkoutSession, aiAdvice?: string | null): string {
-  if (aiAdvice && aiAdvice.trim().length > 12) {
-    return aiAdvice.trim()
+  const persisted = aiAdvice?.trim() || getStoredAiFeedback(session.id)
+  if (persisted && persisted.length > 15) {
+    return persisted
   }
 
-  if (session.runningData && session.runningData.distanceKm > 0) {
+  const structured = parseStructuredExercises(session.rawText)
+  const hasStrengthOrWod =
+    structured.length > 0 ||
+    (session.tonnage || 0) > 0 ||
+    (session.modalities?.W || 0) > 0 ||
+    (session.modalities?.G || 0) > 0
+
+  // Running puro (sin bloques de fuerza/WOD)
+  if (session.runningData && session.runningData.distanceKm > 0 && !hasStrengthOrWod) {
     const rd = session.runningData
     const isFast = rd.paceSecPerKm <= 275
     const isLong = rd.distanceKm >= 10
@@ -134,47 +174,38 @@ function buildCoachFeedback(session: WorkoutSession, aiAdvice?: string | null): 
     return `${focus} ${caution}`
   }
 
+  // Sesión híbrida / Hyrox / WOD / Fuerza
+  const topExercises = structured
+    .slice(0, 3)
+    .map((e) => e.name)
+    .join(', ')
+
+  const parts: string[] = []
+  if (/hyrox/i.test(session.rawText) || (session.runningData && hasStrengthOrWod)) {
+    const runTxt = session.runningData ? ` + ${session.runningData.distanceKm} km de carrera bajo fatiga` : ''
+    parts.push(
+      `Exigente sesión híbrida de resistencia muscular y motor aeróbico${topExercises ? ` (${topExercises}${runTxt})` : ''}.`
+    )
+  } else if (topExercises) {
+    parts.push(`Buen trabajo estructurado centrado en ${topExercises}.`)
+  } else {
+    parts.push('Buena sesión de acondicionamiento y gasto energético.')
+  }
+
+  if ((session.tonnage || 0) > 0) {
+    parts.push(`Has movido ${session.tonnage.toLocaleString('es-ES')} kg de carga externa acumulada (${session.kcal} kcal).`)
+  }
+
   const m = session.muscles || {}
-  const upperPush = (m.chest || 0) + (m.shoulders || 0)
-  const upperPull = (m.back || 0) + (m.arms || 0)
-  const lowerBody = (m.quads || 0) + (m.hamstrings || 0) + (m.glutes || 0) + (m.calves || 0)
-  const coreLoad = m.core || 0
-  const lowBackLoad = m.lowerback || 0
-
-  const positiveWeights = Object.entries((session.weights || {}) as Record<string, number>).filter(
-    ([, kg]) => kg > 0
-  )
-  const maxKg = positiveWeights.length > 0 ? Math.max(...positiveWeights.map(([, kg]) => kg)) : 0
-
-  let focusMsg = 'Buena sesión de acondicionamiento general y gasto energético.'
-  if (lowerBody >= 6 && upperPush + upperPull >= 5) {
-    focusMsg = 'Gran sesión global de cuerpo completo combinando fuerza y motor metabólico.'
-  } else if (lowerBody >= 5) {
-    focusMsg = 'Buen estímulo de tren inferior y potencia de piernas.'
-  } else if (upperPush > upperPull && upperPush >= 3) {
-    focusMsg = 'Buen trabajo de tren superior centrado en empuje y estabilidad de hombro.'
-  } else if (upperPull >= 3) {
-    focusMsg = 'Gran trabajo de tracción y espalda para mejorar tu postura y fuerza de agarre.'
-  } else if (coreLoad >= 2) {
-    focusMsg = 'Buen bloque de control corporal y estabilidad central (core).'
+  if ((m.quads || 0) >= 3 || (m.glutes || 0) >= 3) {
+    parts.push('Alta demanda en cuádriceps y glúteos: prioriza descarga de tren inferior y buena hidratación en las próximas 24 h.')
+  } else if ((m.shoulders || 0) >= 3 || (m.back || 0) >= 3) {
+    parts.push('Buena fatiga en tren superior y cintura escapular: incluye movilidad torácica antes de la próxima sesión.')
+  } else {
+    parts.push('Prioriza proteína e hidratos en las próximas horas para consolidar la recuperación.')
   }
 
-  let cautionMsg = 'Hidrata bien y prioriza el descanso para consolidar la sesión.'
-  if ((m.quads || 0) >= 3 || maxKg >= 60) {
-    cautionMsg =
-      'Cuidado con la carga acumulada en rodillas y cuádriceps: mañana evita impactos fuertes o sentadilla pesada.'
-  } else if (lowBackLoad >= 2 || /deadlift|peso\s*muerto|clean|snatch|sled|sandbag/i.test(session.rawText)) {
-    cautionMsg =
-      'Has exigido bastante a la cadena posterior y zona lumbar: dedica 5-10 min a movilidad de cadera y descarga.'
-  } else if (upperPush >= 4) {
-    cautionMsg =
-      'Tus hombros han acumulado bastante fatiga hoy: compensa en la próxima sesión con trabajo de tracción o movilidad escapular.'
-  } else if (session.kcal >= 700) {
-    cautionMsg =
-      'Sesión de alta demanda calórica: recarga glucógeno con buena proteína e hidratos en las próximas horas.'
-  }
-
-  return `${focusMsg} ${cautionMsg}`
+  return parts.join(' ')
 }
 
 function detectWeightedExercises(text: string, rules: WeightedExerciseRule[]): DetectedWeightedExercise[] {
@@ -240,17 +271,32 @@ function detectCardioSession(text: string): {
   detectedPaceOrTime: string | null
 } {
   if (!text.trim()) return { detected: false, distanceLabel: '', detectedPaceOrTime: null }
-  const distMatch = text.match(/(\d+(?:[.,]\d+)?)\s*(km|kil[oó]metros?|m|metros?|k\b)\b/i)
   const hasRunWord = /\b(run|running|correr|corriendo|carrera|trote|rodaje|marat[oó]n|fartlek)\b/i.test(text)
-  if (!distMatch && !hasRunWord) return { detected: false, distanceLabel: '', detectedPaceOrTime: null }
+  if (!hasRunWord) return { detected: false, distanceLabel: '', detectedPaceOrTime: null }
 
-  if (distMatch && !hasRunWord) {
-    const around = text.slice(
-      Math.max(0, (distMatch.index ?? 0) - 10),
-      Math.min(text.length, (distMatch.index ?? 0) + distMatch[0].length + 20)
-    )
-    if (/sled|burpee|farmers|sandbag|lunge|zancada|row|remo|ski/i.test(around)) {
-      return { detected: false, distanceLabel: '', detectedPaceOrTime: null }
+  const lines = text.split(/\r?\n+/).map((l) => l.trim()).filter(Boolean)
+  let mult = 1
+  let totalRunMeters = 0
+
+  for (const line of lines) {
+    if (/^(?:bloque|block|finisher|parte|wod|metcon|rest|descanso)\b/i.test(line)) {
+      mult = 1
+      const inlineR = line.match(/(?:\bx\s*(\d+)|(\d+)\s*(?:rondas?|rounds?|vueltas?|x)\b)/i)
+      if (inlineR) mult = Math.max(1, parseInt(inlineR[1] ?? inlineR[2], 10))
+      continue
+    }
+    const standR = line.match(/^(?:[xX×]\s*(\d+)|(\d+)\s*[xX×]|(\d+)\s*(?:rondas?|rounds?|vueltas?))$/i)
+    if (standR) {
+      mult = Math.max(1, parseInt(standR[1] ?? standR[2] ?? standR[3], 10))
+      continue
+    }
+    if (/\b(?:run|running|correr|carrera|rodaje)\b/i.test(line)) {
+      const m = line.match(/(\d+(?:[.,]\d+)?)\s*(km|kil[oó]metros?|m|metros?|k\b)\b/i)
+      if (m) {
+        const val = parseFloat(m[1].replace(',', '.'))
+        const isKm = /^k/i.test(m[2])
+        totalRunMeters += Math.round((isKm ? val * 1000 : val) * mult)
+      }
     }
   }
 
@@ -271,9 +317,16 @@ function detectCardioSession(text: string): {
     detectedPaceOrTime = timeMatch[1]
   }
 
+  const distanceLabel =
+    totalRunMeters >= 1000
+      ? `${+(totalRunMeters / 1000).toFixed(2)} km acumulados de carrera`
+      : totalRunMeters > 0
+        ? `${totalRunMeters} m de carrera`
+        : 'la carrera'
+
   return {
     detected: true,
-    distanceLabel: distMatch ? distMatch[0] : 'la carrera',
+    distanceLabel,
     detectedPaceOrTime,
   }
 }
@@ -500,8 +553,11 @@ export function LogWorkoutPage() {
     let enrichedText = baseText.trim()
     const finalWeights: Record<string, number> = extractWeightsFromText(enrichedText, weightedRules)
     let progressiveTonnage = 0
+    const structuredNow = parseStructuredExercises(enrichedText)
 
     for (const item of detectedWeights) {
+      const structForItem = structuredNow.find((s) => s.key === item.key)
+      const repsForItem = structForItem && structForItem.totalReps > 0 ? structForItem.totalReps : 15
       const blocks = (progressiveSets[item.key] ?? []).filter(
         (b) => Number(b.sets) > 0 && Number(b.reps) > 0
       )
@@ -532,6 +588,11 @@ export function LogWorkoutPage() {
           continue
         }
         finalWeights[item.key] = numVal
+        if (numVal > 0) {
+          progressiveTonnage += repsForItem * numVal
+        }
+      } else if (finalWeights[item.key] > 0) {
+        progressiveTonnage += repsForItem * finalWeights[item.key]
       }
     }
 
@@ -601,73 +662,80 @@ export function LogWorkoutPage() {
       let aiFallbackNotice: string | null = null
       let aiFeedbackText: string | null = null
 
-      const isRunningOrMatched =
-        matched.length > 0 || /\b(run|running|correr|carrera|km)\b/i.test(enrichedText)
+      const structuredSummary = parseStructuredExercises(enrichedText)
+        .map((s) => `${s.name}: ${s.summary}`)
+        .join(' | ')
 
-      if (isRunningOrMatched) {
-        metrics = computeWorkoutMetrics({
-          rawText: enrichedText,
-          date: date || todayIso,
-          exercises: matched,
-          weights: finalWeights,
-          repsMap: {},
-          profile,
-          overrideTonnage: progressiveTonnage > 0 ? progressiveTonnage : undefined,
+      const recentContext = myWorkouts
+        .slice(0, 3)
+        .map((w) => `${w.date}: ${w.rawText.replace(/\s+/g, ' ').slice(0, 90)}`)
+        .join(' ; ')
+
+      const localMetrics = computeWorkoutMetrics({
+        rawText: enrichedText,
+        date: date || todayIso,
+        exercises: matched,
+        weights: finalWeights,
+        repsMap: {},
+        profile,
+        overrideTonnage: progressiveTonnage > 0 ? progressiveTonnage : undefined,
+      })
+
+      try {
+        const { data: aiData, error: aiError } = await supabase.functions.invoke('analyze-workout', {
+          body: {
+            rawText: enrichedText,
+            text: enrichedText,
+            structuredSummary,
+            recentWorkouts: recentContext,
+            weights: finalWeights,
+            tonnage: localMetrics.tonnage,
+            runningData: localMetrics.runningData,
+            weightKg: profile?.weightKg ?? 75,
+            requestCoachFeedback: true,
+          },
         })
-      } else {
-        try {
-          const { data: aiData, error: aiError } = await supabase.functions.invoke('analyze-workout', {
-            body: {
-              rawText: enrichedText,
-              text: enrichedText,
-              weightKg: profile?.weightKg ?? 75,
-            },
-          })
 
-          if (!aiError && aiData && !aiData.error && typeof aiData.kcal === 'number') {
-            aiFeedbackText =
-              typeof aiData.feedback === 'string'
-                ? aiData.feedback
-                : typeof aiData.coachFeedback === 'string'
-                  ? aiData.coachFeedback
+        if (!aiError && aiData && !aiData.error) {
+          aiFeedbackText =
+            typeof aiData.feedback === 'string'
+              ? aiData.feedback
+              : typeof aiData.coachFeedback === 'string'
+                ? aiData.coachFeedback
+                : typeof aiData.advice === 'string'
+                  ? aiData.advice
                   : typeof aiData.summary === 'string'
                     ? aiData.summary
                     : null
 
+          if (typeof aiData.kcal === 'number') {
+            const aiTonnage = typeof aiData.tonnage === 'number' ? aiData.tonnage : 0
+            const bestTonnage = Math.max(progressiveTonnage, localMetrics.tonnage || 0, aiTonnage)
+            const bestKcal = Math.max(aiData.kcal, localMetrics.kcal)
+
             metrics = {
-              rawText: enrichedText,
-              date: date || todayIso,
-              kcal: aiData.kcal,
-              tonnage: progressiveTonnage > 0 ? progressiveTonnage : (aiData.tonnage ?? 0),
-              burgers: aiData.burgers ?? 0,
-              beers: aiData.beers ?? 0,
-              muscles: aiData.muscles ?? {},
+              ...localMetrics,
+              kcal: bestKcal,
+              tonnage: bestTonnage,
+              burgers: +(bestKcal / 500).toFixed(2),
+              beers: +(bestKcal / 150).toFixed(2),
+              muscles: Object.keys(aiData.muscles || {}).length > 0 ? aiData.muscles : localMetrics.muscles,
               weights: finalWeights,
-              repsMap: {},
-              modalities: { G: 0, M: 0, W: 0, R: 0 },
             }
           } else {
-            const rawErr = String(aiData?.error || aiError?.message || '')
-            const isOverloaded = /high demand|overloaded|429|503|quota/i.test(rawErr)
-            aiFallbackNotice = isOverloaded
-              ? 'ℹ️ IA saturada: guardado con análisis local.'
-              : 'ℹ️ IA no disponible: guardado con análisis local.'
+            metrics = localMetrics
           }
-        } catch {
-          aiFallbackNotice = 'ℹ️ Sin conexión con IA: guardado con análisis local.'
+        } else {
+          const rawErr = String(aiData?.error || aiError?.message || '')
+          const isOverloaded = /high demand|overloaded|429|503|quota/i.test(rawErr)
+          aiFallbackNotice = isOverloaded
+            ? 'ℹ️ IA saturada: calculado con el motor local.'
+            : 'ℹ️ IA sin feedback: calculado con el motor local.'
+          metrics = localMetrics
         }
-
-        if (!metrics) {
-          metrics = computeWorkoutMetrics({
-            rawText: enrichedText,
-            date: date || todayIso,
-            exercises: [],
-            weights: finalWeights,
-            repsMap: {},
-            profile,
-            overrideTonnage: progressiveTonnage > 0 ? progressiveTonnage : undefined,
-          })
-        }
+      } catch {
+        aiFallbackNotice = 'ℹ️ Sin conexión con IA: calculado con el motor local.'
+        metrics = localMetrics
       }
 
       if (metrics && (metrics.tonnage || 0) <= 0) {
@@ -681,6 +749,7 @@ export function LogWorkoutPage() {
 
       const saved = await addWorkout(user.id, profile?.fullName || 'Atleta', metrics)
       const coachAdvice = buildCoachFeedback(saved, aiFeedbackText)
+      saveStoredAiFeedback(saved.id, coachAdvice)
       setLastSavedSession(saved)
       setLastAiAdvice(coachAdvice)
 
@@ -789,9 +858,23 @@ export function LogWorkoutPage() {
       )
     : null
 
-  const structuredExercises = displayedWorkout
-    ? parseStructuredExercises(displayedWorkout.rawText)
-    : []
+  const structuredExercises = useMemo(() => {
+    if (!displayedWorkout) return []
+    const base = parseStructuredExercises(displayedWorkout.rawText)
+    const savedWeights = (displayedWorkout.weights ?? {}) as Record<string, number>
+    return base.map((item) => {
+      const savedKg = savedWeights[item.key]
+      if (savedKg && savedKg !== 0 && item.maxWeightKg === 0) {
+        const prefix = item.isBodyweightLoad && savedKg > 0 ? '+' : ''
+        return {
+          ...item,
+          maxWeightKg: savedKg,
+          summary: `${item.summary} · ${prefix}${savedKg} kg`,
+        }
+      }
+      return item
+    })
+  }, [displayedWorkout])
 
   return (
     <div>
