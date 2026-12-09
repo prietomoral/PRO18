@@ -31,13 +31,13 @@ export const EXERCISE_DB: ExerciseDefinition[] = [
   { keys: ['sled push', 'trineo'], name: 'Sled Push', modality: 'M', defaultReps: 4, weighted: true, kcalBase: 130, muscles: { quads: 3, calves: 3, glutes: 3, core: 2 } },
   { keys: ['sled pull'], name: 'Sled Pull', modality: 'M', defaultReps: 4, weighted: true, kcalBase: 120, muscles: { back: 3, arms: 3, hamstrings: 2, core: 2 } },
   { keys: ['farmers carry', 'farmer', 'paseo del granjero'], name: 'Farmers Carry', modality: 'M', defaultReps: 4, weighted: true, kcalBase: 90, muscles: { arms: 3, back: 2, core: 3, calves: 2 } },
-  { keys: ['sandbag', 'lunges', 'zancadas'], name: 'Sandbag Lunges', modality: 'M', defaultReps: 40, weighted: true, kcalBase: 105, muscles: { quads: 3, glutes: 3, hamstrings: 2, core: 2 } },
+  { keys: ['sandbag', 'lunge', 'lunges', 'zancada', 'zancadas'], name: 'Zancadas / Lunges', modality: 'M', defaultReps: 28, weighted: true, kcalBase: 105, muscles: { quads: 3, glutes: 3, hamstrings: 2, core: 2 } },
 
   // --- CALISTENIA Y GIMNÁSTICOS (G) ---
   { keys: ['muscle up', 'muscle-up'], name: 'Muscle-Ups', modality: 'G', defaultReps: 12, weighted: false, kcalBase: 115, muscles: { back: 3, chest: 3, arms: 3, shoulders: 3, core: 3 } },
-  { keys: ['pull up', 'pull-up', 'dominada', 'chin up', 'australian'], name: 'Dominadas / Pull-Ups', modality: 'G', defaultReps: 30, weighted: false, kcalBase: 95, muscles: { back: 3, arms: 3, shoulders: 2, core: 2 } },
-  { keys: ['colgado en barra', 'colgarse en barra', 'colgado de la barra', 'dead hang', 'dead hangs', 'hang en barra', 'agarre en barra'], name: 'Dead Hang (Colgado en barra)', modality: 'G', defaultReps: 30, weighted: false, kcalBase: 32, muscles: { arms: 3, back: 2, shoulders: 2, core: 1 } },
-  { keys: ['dip', 'dips', 'fondo', 'fondos', 'paralelas'], name: 'Fondos en Paralelas / Dips', modality: 'G', defaultReps: 30, weighted: false, kcalBase: 85, muscles: { chest: 3, arms: 3, shoulders: 3, core: 1 } },
+  { keys: ['pull up', 'pull-up', 'dominada', 'chin up', 'australian'], name: 'Dominadas / Pull-Ups', modality: 'G', defaultReps: 25, weighted: false, kcalBase: 95, muscles: { back: 3, arms: 3, shoulders: 2, core: 2 } },
+  { keys: ['colgado en barra', 'colgarse en barra', 'colgado de la barra', 'dead hang', 'dead hangs', 'hang en barra', 'agarre en barra'], name: 'Dead Hang (Colgado en barra)', modality: 'G', defaultReps: 30, weighted: false, kcalBase: 18, muscles: { arms: 3, back: 2, shoulders: 2, core: 1 } },
+  { keys: ['dip', 'dips', 'fondo', 'fondos', 'paralelas'], name: 'Fondos en Paralelas / Dips', modality: 'G', defaultReps: 25, weighted: false, kcalBase: 85, muscles: { chest: 3, arms: 3, shoulders: 3, core: 1 } },
   { keys: ['handstand', 'pino', 'hspu', 'pike push'], name: 'Pino / Handstand Push-Ups', modality: 'G', defaultReps: 20, weighted: false, kcalBase: 95, muscles: { shoulders: 3, arms: 3, core: 3, back: 1 } },
   { keys: ['push up', 'push-up', 'pushups', 'flexion', 'flexiones'], name: 'Flexiones / Push-Ups', modality: 'G', defaultReps: 40, weighted: false, kcalBase: 65, muscles: { chest: 3, shoulders: 2, arms: 2, core: 2 } },
   { keys: ['pistol', 'bulgarian', 'búlgara'], name: 'Sentadilla Unilateral / Pistol', modality: 'G', defaultReps: 24, weighted: false, kcalBase: 85, muscles: { quads: 3, glutes: 3, hamstrings: 2, core: 2, calves: 2 } },

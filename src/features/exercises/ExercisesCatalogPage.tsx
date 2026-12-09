@@ -1,12 +1,37 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useAuthStore } from '@/features/auth/useAuthStore'
+import { useWorkoutStore } from '@/features/workout-log/useWorkoutStore'
 import { useExercisesStore, type CatalogExercise } from './useExercisesStore'
 import { MUSCLE_NAMES } from '@/domain/exercises'
-import { formatSecondsToClock } from '@/domain/workoutCalculator'
+import { formatSecondsToClock, parseStructuredExercises } from '@/domain/workoutCalculator'
 import type { Modality, MuscleIntensity, MuscleKey } from '@/domain/types'
 
 const DEFAULT_CATEGORIES = ['Todas', 'Running', 'CrossFit', 'Calistenia', 'Halterofilia', 'Hyrox / Cardio']
 const ALL_MUSCLES = Object.keys(MUSCLE_NAMES) as MuscleKey[]
+
+const KEY_TO_PATTERNS: Record<string, RegExp> = {
+  pull_up: /pull[\s-]*ups?|dominadas/i,
+  dips: /dips|fondos/i,
+  muscle_up: /muscle[\s-]*ups?/i,
+  pike_push_up: /pike\s*push|handstand/i,
+  push_up: /push[\s-]*ups?|flexiones/i,
+  dead_hang: /dead\s*hang|colgado/i,
+  plank: /plank|plancha/i,
+  squat: /squat|sentadilla/i,
+  deadlift: /deadlift|peso\s*muerto/i,
+  power_clean: /clean|cargada/i,
+  snatch: /snatch|arrancada/i,
+  thruster: /thruster/i,
+  press: /press/i,
+  lunges: /lunges|zancadas/i,
+  wall_ball: /wall\s*ball/i,
+  kettlebell: /kettlebell/i,
+  sled_push: /sled\s*push/i,
+  sled_pull: /sled\s*pull/i,
+  farmers_carry: /farmers/i,
+  sandbag: /sandbag/i,
+  burpees: /burpees/i,
+}
 
 function parseClockToSeconds(raw: string): number | null {
   const clean = raw.trim()
@@ -21,6 +46,7 @@ function parseClockToSeconds(raw: string): number | null {
 
 export function ExercisesCatalogPage() {
   const { user } = useAuthStore()
+  const { workouts } = useWorkoutStore()
   const { exercises, userRms, loading, fetchCatalogAndRms, createExercise, upsertUserRm } = useExercisesStore()
 
   const [search, setSearch] = useState('')
@@ -60,6 +86,106 @@ export function ExercisesCatalogPage() {
     setTimeout(() => setBanner(null), 5000)
   }
 
+  // Combina las marcas guardadas manualmente en Supabase con los récords reales de tu historial
+  const effectiveUserRms = useMemo(() => {
+    const merged = { ...userRms }
+    const myWorkouts = workouts.filter((w) => w.userId === user?.id)
+    if (myWorkouts.length === 0 || exercises.length === 0) return merged
+
+    const bestByKey: Record<string, { weight: number; reps: number; timeSec: number }> = {}
+    const bestRunByKm: Record<string, number> = {}
+
+    myWorkouts.forEach((w) => {
+      const structured = parseStructuredExercises(w.rawText)
+      structured.forEach((item) => {
+        if (!bestByKey[item.key]) {
+          bestByKey[item.key] = { weight: 0, reps: 0, timeSec: 0 }
+        }
+        if (item.maxWeightKg > bestByKey[item.key].weight) {
+          bestByKey[item.key].weight = item.maxWeightKg
+        }
+        if (!item.isTimeBased && item.totalReps > bestByKey[item.key].reps) {
+          bestByKey[item.key].reps = item.totalReps
+        }
+        if (item.isTimeBased && (item.totalSeconds ?? 0) > bestByKey[item.key].timeSec) {
+          bestByKey[item.key].timeSec = item.totalSeconds ?? 0
+        }
+      })
+
+      const rd = w.runningData
+      if (rd && rd.distanceKm > 0 && rd.durationSec > 0) {
+        const bucket =
+          Math.abs(rd.distanceKm - 1) <= 0.05
+            ? '1k'
+            : Math.abs(rd.distanceKm - 5) <= 0.15
+              ? '5k'
+              : Math.abs(rd.distanceKm - 10) <= 0.25
+                ? '10k'
+                : Math.abs(rd.distanceKm - 21.1) <= 0.4
+                  ? '21k'
+                  : ''
+        if (bucket && (!bestRunByKm[bucket] || rd.durationSec < bestRunByKm[bucket])) {
+          bestRunByKm[bucket] = rd.durationSec
+        }
+      }
+    })
+
+    exercises.forEach((ex) => {
+      const haystack = `${ex.name} ${ex.synonyms.join(' ')}`
+      const existing = merged[ex.id]
+
+      if (ex.modality === 'R' || ex.category.toLowerCase() === 'running') {
+        const runBucket = /\b1\s*k\b|\b1000\s*m\b/i.test(haystack)
+          ? '1k'
+          : /\b5\s*k\b|\b5000\s*m\b/i.test(haystack)
+            ? '5k'
+            : /\b10\s*k\b|\b10000\s*m\b/i.test(haystack)
+              ? '10k'
+              : /\b21\s*k\b|media\s*marat/i.test(haystack)
+                ? '21k'
+                : ''
+        const histSec = runBucket ? bestRunByKm[runBucket] : undefined
+        if (histSec && (!existing?.bestTimeSec || histSec < existing.bestTimeSec)) {
+          merged[ex.id] = {
+            id: existing?.id ?? `auto-run-${ex.id}`,
+            userId: user?.id ?? '',
+            exerciseId: ex.id,
+            maxWeightKg: existing?.maxWeightKg ?? null,
+            maxReps: existing?.maxReps ?? null,
+            bestTimeSec: histSec,
+            notes: existing?.notes ?? 'Calculado desde tu historial',
+            updatedAt: existing?.updatedAt ?? new Date().toISOString(),
+          }
+        }
+        return
+      }
+
+      for (const [key, rx] of Object.entries(KEY_TO_PATTERNS)) {
+        if (rx.test(haystack) && bestByKey[key]) {
+          const stats = bestByKey[key]
+          const maxWeightKg = Math.max(existing?.maxWeightKg ?? 0, stats.weight) || null
+          const maxReps = Math.max(existing?.maxReps ?? 0, stats.reps) || null
+          const bestTimeSec = Math.max(existing?.bestTimeSec ?? 0, stats.timeSec) || null
+
+          if (maxWeightKg || maxReps || bestTimeSec) {
+            merged[ex.id] = {
+              id: existing?.id ?? `auto-${ex.id}`,
+              userId: user?.id ?? '',
+              exerciseId: ex.id,
+              maxWeightKg,
+              maxReps,
+              bestTimeSec,
+              notes: existing?.notes ?? 'Calculado desde tu historial',
+              updatedAt: existing?.updatedAt ?? new Date().toISOString(),
+            }
+          }
+        }
+      }
+    })
+
+    return merged
+  }, [userRms, workouts, user?.id, exercises])
+
   const availableCategories = useMemo(() => {
     const extra = Array.from(new Set(exercises.map((e) => e.category))).filter(
       (c) => !DEFAULT_CATEGORIES.includes(c)
@@ -71,17 +197,17 @@ export function ExercisesCatalogPage() {
     const q = search.trim().toLowerCase()
     return exercises.filter((ex) => {
       if (selectedCategory !== 'Todas' && ex.category !== selectedCategory) return false
-      if (onlyWithRm && !userRms[ex.id]) return false
+      if (onlyWithRm && !effectiveUserRms[ex.id]) return false
       if (!q) return true
       const inName = ex.name.toLowerCase().includes(q)
       const inSynonyms = ex.synonyms.some((s) => s.toLowerCase().includes(q))
       const inAdapt = ex.adaptations.some((a) => a.toLowerCase().includes(q))
       return inName || inSynonyms || inAdapt
     })
-  }, [exercises, selectedCategory, onlyWithRm, search, userRms])
+  }, [exercises, selectedCategory, onlyWithRm, search, effectiveUserRms])
 
   function startEditRm(ex: CatalogExercise) {
-    const current = userRms[ex.id]
+    const current = effectiveUserRms[ex.id]
     setEditingRmId(ex.id)
     setRmWeight(current?.maxWeightKg != null ? String(current.maxWeightKg) : '')
     setRmReps(current?.maxReps != null ? String(current.maxReps) : '')
@@ -376,7 +502,7 @@ export function ExercisesCatalogPage() {
             className={`chip-btn ${onlyWithRm ? 'active' : ''}`}
             onClick={() => setOnlyWithRm((v) => !v)}
           >
-            🏆 Solo con mi marca ({Object.keys(userRms).length})
+            🏆 Solo con mi marca ({Object.keys(effectiveUserRms).length})
           </button>
         </div>
 
@@ -402,7 +528,7 @@ export function ExercisesCatalogPage() {
       ) : (
         <div className="grid-2">
           {filteredExercises.map((ex) => {
-            const rm = userRms[ex.id]
+            const rm = effectiveUserRms[ex.id]
             const isEditing = editingRmId === ex.id
             const isRunning = ex.modality === 'R' || ex.category.toLowerCase() === 'running'
             const muscleEntries = Object.entries(ex.muscles) as [MuscleKey, MuscleIntensity][]

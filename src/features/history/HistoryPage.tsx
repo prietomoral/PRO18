@@ -2,13 +2,18 @@ import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuthStore } from '@/features/auth/useAuthStore'
 import { useWorkoutStore } from '@/features/workout-log/useWorkoutStore'
-import { formatSecondsToClock } from '@/domain/workoutCalculator'
+import {
+  formatSecondsToClock,
+  parseStructuredExercises,
+  parseWorkoutText,
+} from '@/domain/workoutCalculator'
 import type { WorkoutSession } from '@/domain/types'
 
 const EXERCISE_LABELS: Record<string, string> = {
   pull_up: 'Dominadas (Lastre)',
   dips: 'Fondos (Lastre)',
   muscle_up: 'Muscle-Up (Lastre)',
+  lunges: 'Zancadas / Lunges',
   wall_ball: 'Wall Ball',
   kettlebell: 'Kettlebell',
   dumbbell: 'Mancuerna / Dumbbell',
@@ -59,7 +64,7 @@ function detectDisciplineBadge(w: WorkoutSession): { label: string; color: strin
   ) {
     return { label: '🏃 Running', color: '#2563eb', bg: 'rgba(59, 130, 246, 0.14)' }
   }
-  if (hasWeights || /sentadilla|squat|peso\s*muerto|deadlift|press/i.test(txt)) {
+  if (hasWeights || /sentadilla|squat|peso\s*muerto|deadlift|press|zancadas?/i.test(txt)) {
     return { label: '🏋️ Fuerza / Cross', color: '#9333ea', bg: 'rgba(168, 85, 247, 0.14)' }
   }
   return { label: '💪 Entreno', color: 'var(--accent)', bg: 'rgba(249, 115, 22, 0.12)' }
@@ -75,16 +80,57 @@ export function HistoryPage() {
 
   const myWorkouts = workouts.filter((w) => w.userId === user?.id)
 
-  // Récords Personales (PRs) de carga máxima por ejercicio
+  // Récords Personales (PRs) de carga máxima combinando weights guardados y análisis estructurado
   const prs: Record<string, { weight: number; date: string }> = {}
   myWorkouts.forEach((w) => {
-    Object.entries(w.weights || {}).forEach(([exName, kg]) => {
+    const structured = parseStructuredExercises(w.rawText)
+    const combinedWeights: Record<string, number> = { ...(w.weights || {}) }
+    structured.forEach((item) => {
+      if (item.maxWeightKg > (combinedWeights[item.key] ?? 0)) {
+        combinedWeights[item.key] = item.maxWeightKg
+      }
+    })
+
+    Object.entries(combinedWeights).forEach(([exName, kg]) => {
       if (kg > 0 && (!prs[exName] || kg > prs[exName].weight)) {
         prs[exName] = { weight: kg, date: w.date }
       }
     })
   })
   const prEntries = Object.entries(prs).sort((a, b) => b[1].weight - a[1].weight)
+
+  // Récords de repeticiones o tiempo acumulado en sesión para ejercicios de calistenia sin lastre
+  const bodyweightRepPrs: Record<string, { value: number; isTimeBased: boolean; date: string }> = {}
+  myWorkouts.forEach((w) => {
+    const structured = parseStructuredExercises(w.rawText)
+    const gymItems = structured.filter(
+      (item) =>
+        item.modality === 'G' &&
+        item.maxWeightKg <= 0 &&
+        (item.totalReps > 0 || (item.totalSeconds ?? 0) > 0)
+    )
+
+    if (gymItems.length > 0) {
+      gymItems.forEach((item) => {
+        const cleanName = item.name.replace(/\s*\([^)]*\)/g, '').trim()
+        const isTime = Boolean(item.isTimeBased && (item.totalSeconds ?? 0) > 0)
+        const val = isTime ? (item.totalSeconds ?? 0) : item.totalReps
+        if (!bodyweightRepPrs[cleanName] || val > bodyweightRepPrs[cleanName].value) {
+          bodyweightRepPrs[cleanName] = { value: val, isTimeBased: isTime, date: w.date }
+        }
+      })
+    } else {
+      const parsed = parseWorkoutText(w.rawText)
+      parsed.forEach((ex) => {
+        if (ex.modality === 'G' && !ex.weighted && ex.estReps > 0) {
+          if (!bodyweightRepPrs[ex.name] || ex.estReps > bodyweightRepPrs[ex.name].value) {
+            bodyweightRepPrs[ex.name] = { value: ex.estReps, isTimeBased: false, date: w.date }
+          }
+        }
+      })
+    }
+  })
+  const bodyweightPrEntries = Object.entries(bodyweightRepPrs).sort((a, b) => b[1].value - a[1].value)
 
   // Mejores marcas de tiempo en Running calculadas directamente desde el historial real
   const bestRunsByDistance: Record<
@@ -122,7 +168,7 @@ export function HistoryPage() {
     (a, b) => a.bestTimeSec - b.bestTimeSec
   )
 
-  const totalPrCount = prEntries.length + runningPrEntries.length
+  const totalPrCount = prEntries.length + runningPrEntries.length + bodyweightPrEntries.length
 
   const filteredWorkouts = myWorkouts.filter(
     (w) =>
@@ -223,18 +269,26 @@ export function HistoryPage() {
                 const isExpanded = expandedId === w.id
                 const badge = detectDisciplineBadge(w)
                 const runData = w.runningData
-                const weightTags = Object.entries(w.weights || {})
-                  .filter(([, kg]) => kg !== 0)
-                  .map(([name, kg]) => `${formatExerciseLabel(name)}: ${kg > 0 ? `+${kg}` : kg} kg`)
+                const structuredItems = parseStructuredExercises(w.rawText)
 
+                const structuredTonnage = structuredItems.reduce((s, item) => s + item.tonnageKg, 0)
                 const effectiveTonnage =
-                  (w.tonnage || 0) > 0
-                    ? w.tonnage
-                    : Math.round(
-                        Object.entries(w.weights || {})
-                          .filter(([, kg]) => kg > 0)
-                          .reduce((sum, [ex, kg]) => sum + kg * (w.repsMap?.[ex] || 15), 0)
-                      )
+                  structuredTonnage > 0
+                    ? structuredTonnage
+                    : (w.tonnage || 0) > 0
+                      ? w.tonnage
+                      : Math.round(
+                          Object.entries(w.weights || {})
+                            .filter(([, kg]) => kg > 0)
+                            .reduce((sum, [ex, kg]) => sum + kg * (w.repsMap?.[ex] || 15), 0)
+                        )
+
+                const fallbackWeightTags =
+                  structuredItems.length === 0
+                    ? Object.entries(w.weights || {})
+                        .filter(([, kg]) => kg !== 0)
+                        .map(([name, kg]) => `${formatExerciseLabel(name)}: ${kg > 0 ? `+${kg}` : kg} kg`)
+                    : []
 
                 return (
                   <div
@@ -301,11 +355,39 @@ export function HistoryPage() {
                           borderTop: '1px solid var(--border)',
                         }}
                       >
-                        <div style={{ fontSize: '0.88rem', lineHeight: 1.45, marginBottom: 10 }}>
-                          {w.rawText}
-                        </div>
+                        {structuredItems.length > 0 ? (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 12 }}>
+                            {structuredItems.map((item, idx) => (
+                              <div
+                                key={`${item.key}-${idx}`}
+                                style={{
+                                  display: 'flex',
+                                  justifyContent: 'space-between',
+                                  alignItems: 'center',
+                                  gap: 8,
+                                  padding: '7px 10px',
+                                  borderRadius: 8,
+                                  background: 'var(--bg)',
+                                  border: '1px solid var(--border)',
+                                  fontSize: '0.82rem',
+                                }}
+                              >
+                                <span style={{ fontWeight: 800 }}>
+                                  {item.isTimeBased ? '⏱️' : item.modality === 'G' ? '🤸' : '🏋️'} {item.name}
+                                </span>
+                                <span style={{ color: 'var(--accent)', fontWeight: 700, textAlign: 'right' }}>
+                                  {item.summary}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <div style={{ fontSize: '0.88rem', lineHeight: 1.45, marginBottom: 10 }}>
+                            {w.rawText}
+                          </div>
+                        )}
 
-                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 12 }}>
+                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 10 }}>
                           <span
                             style={{
                               fontSize: '0.75rem',
@@ -349,7 +431,7 @@ export function HistoryPage() {
                             </span>
                           )}
 
-                          {weightTags.map((tag) => (
+                          {fallbackWeightTags.map((tag) => (
                             <span
                               key={tag}
                               style={{
@@ -365,6 +447,20 @@ export function HistoryPage() {
                             </span>
                           ))}
                         </div>
+
+                        {structuredItems.length > 0 && (
+                          <div
+                            style={{
+                              fontSize: '0.76rem',
+                              color: 'var(--muted)',
+                              lineHeight: 1.4,
+                              marginBottom: 12,
+                              whiteSpace: 'pre-line',
+                            }}
+                          >
+                            📝 {w.rawText}
+                          </div>
+                        )}
 
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                           <button
@@ -407,7 +503,7 @@ export function HistoryPage() {
 
           {totalPrCount === 0 ? (
             <div style={{ color: 'var(--muted)', padding: '28px 10px', textAlign: 'center', fontSize: '0.9rem' }}>
-              Cuando registres ejercicios con carga externa (barra, mancuernas, trineo, kettlebell...) o carreras de 1K/5K/10K/21K, aquí aparecerán automáticamente tus marcas máximas.
+              Cuando registres ejercicios con carga externa (barra, mancuernas, trineo, kettlebell...), series de calistenia o carreras de 1K/5K/10K/21K, aquí aparecerán automáticamente tus marcas máximas.
             </div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -479,6 +575,37 @@ export function HistoryPage() {
                   </div>
                   <div style={{ fontSize: '1.15rem', fontWeight: 900, color: 'var(--accent)' }}>
                     {info.weight} kg
+                  </div>
+                </div>
+              ))}
+
+              {bodyweightPrEntries.map(([exName, info]) => (
+                <div
+                  key={exName}
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    background: 'var(--surface-2)',
+                    border: '1px solid rgba(34, 197, 94, 0.35)',
+                    borderRadius: 12,
+                    padding: '12px 16px',
+                  }}
+                >
+                  <div>
+                    <div style={{ fontWeight: 800, fontSize: '0.95rem' }}>
+                      {info.isTimeBased ? '⏱️' : '🤸'} {exName}
+                    </div>
+                    <div style={{ fontSize: '0.76rem', color: 'var(--muted)' }}>
+                      {info.isTimeBased ? 'Tiempo acumulado en sesión' : 'Volumen máximo en sesión'} · {info.date}
+                    </div>
+                  </div>
+                  <div style={{ fontSize: '1.1rem', fontWeight: 900, color: '#16a34a' }}>
+                    {info.isTimeBased
+                      ? info.value >= 60
+                        ? `${formatSecondsToClock(info.value)} (${info.value}s)`
+                        : `${info.value}s`
+                      : `${info.value} reps`}
                   </div>
                 </div>
               ))}
