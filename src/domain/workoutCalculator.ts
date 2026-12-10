@@ -547,7 +547,7 @@ export function parseRunningSession(text: string, profile?: UserProfile | null):
       continue
     }
     if (/\b(?:run|running|correr|corriendo|carrera|trote|rodaje)\b/i.test(line)) {
-      const m = line.match(/(\d+(?:[.,]\d+)?)\s*(?:km|kil[oó]metros?|m|metros?|k\b)\b/i)
+      const m = line.match(/(\d+(?:[.,]\d+)?)\s*(km|kil[oó]metros?|metros?|m|k)\b/i)
       if (m) {
         const val = parseFloat(m[1].replace(',', '.'))
         const isKm = /^k/i.test(m[2])
