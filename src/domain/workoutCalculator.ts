@@ -66,7 +66,7 @@ export function normalizeSpanishNumbers(text: string): string {
 }
 
 const EXERCISE_SPLIT_MARKERS =
-  /\b(dominadas?|pull\s*ups?|fondos?|dips?|muscle\s*ups?|pike\s*push[\s-]*ups?|handstand|pino|flexiones|push\s*ups?|back\s*squats?|front\s*squats?|squats?|sentadillas?|deadlifts?|peso\s*muerto|power\s*cleans?|cleans?|cargadas?|snatch(?:es)?|arrancadas?|thrusters?|bench\s*press|press\s*banca|shoulder\s*press|push\s*press|subidas?\s*(?:al\s*)?caj[oó]n|box\s*step[\s-]*ups?|zancadas?|lunges?|wall\s*balls?|kettlebells?|sled\s*push|sled\s*pull|farmers?\s*carry|sandbags?|burpee\s*broad\s*jumps?|burpees?|dead\s*hangs?|colgado\s*(?:en|de)\s*(?:la\s*)?barra|planchas?|planks?|hollow\s*holds?|l-?sit|wall\s*sit|remo|row(?:erg)?|skierg|ski|bici|bike(?:erg)?)\b/gi
+  /\b(dominadas?|pull\s*ups?|fondos?|dips?|muscle\s*ups?|pike\s*push[\s-]*ups?|handstand|pino|flexiones|push\s*ups?|back\s*squats?|front\s*squats?|squats?|sentadillas?|deadlifts?|peso\s*muerto|power\s*cleans?|cleans?|cargadas?|snatch(?:es)?|arrancadas?|thrusters?|bench\s*press|press\s*banca|press\s*militar|military\s*press|overhead\s*press|ohp|shoulder\s*press|push\s*press|subidas?\s*(?:al\s*)?caj[oó]n|box\s*step[\s-]*ups?|zancadas?|lunges?|wall\s*balls?|kettlebells?|sled\s*push|sled\s*pull|farmers?\s*carry|sandbags?|burpee\s*broad\s*jumps?|burpees?|dead\s*hangs?|colgado\s*(?:en|de)\s*(?:la\s*)?barra|planchas?|planks?|hollow\s*holds?|l-?sit|wall\s*sit|remo|row(?:erg)?|skierg|ski|bici|bike(?:erg)?)\b/gi
 
 const SEGMENT_CATALOG: Array<{
   key: string
@@ -108,7 +108,12 @@ const SEGMENT_CATALOG: Array<{
   { key: 'power_clean', label: 'Clean / Cargada', pattern: /power\s*cleans?|cleans?|cargadas?/i, modality: 'W' },
   { key: 'snatch', label: 'Snatch / Arrancada', pattern: /snatch(?:es)?|arrancadas?/i, modality: 'W' },
   { key: 'thruster', label: 'Thrusters', pattern: /thrusters?/i, modality: 'W' },
-  { key: 'press', label: 'Press hombro / banca', pattern: /bench\s*press|press\s*banca|shoulder\s*press|push\s*press/i, modality: 'W' },
+  {
+    key: 'press',
+    label: 'Press militar / hombro',
+    pattern: /bench\s*press|press\s*banca|press\s*militar|military\s*press|overhead\s*press|\bohp\b|shoulder\s*press|push\s*press/i,
+    modality: 'W',
+  },
   { key: 'lunges', label: 'Zancadas / Lunges', pattern: /zancadas?|lunges?/i, modality: 'M', isBodyweightLoad: true },
   { key: 'wall_ball', label: 'Wall Balls', pattern: /wall\s*balls?/i, modality: 'M' },
   { key: 'kettlebell', label: 'Kettlebell', pattern: /kettlebells?|kb\b/i, modality: 'W' },
@@ -129,7 +134,6 @@ const SEGMENT_CATALOG: Array<{
   { key: 'bike', label: 'BikeErg / Bici', pattern: /\bbike(?:erg)?\b|\bbici\b/i, modality: 'M', isErgOrDistance: true },
 ]
 
-/** Divide un texto dictado o por bloques en segmentos independientes con su multiplicador de rondas */
 export function splitWorkoutIntoSegmentsWithMultiplier(
   rawText: string
 ): Array<{ text: string; blockMultiplier: number }> {
@@ -176,7 +180,6 @@ export function splitWorkoutIntoSegmentsWithMultiplier(
         continue
       }
 
-      // Evitar cortar cuando el mismo ejercicio se menciona dos veces en la misma frase (ej: "zancada con 20 kg... dos series de 14 zancadas")
       const distinctKeys: Array<{ index: number; key: string }> = []
       for (const m of matches) {
         const idx = m.index ?? 0
@@ -215,34 +218,59 @@ export function splitWorkoutIntoSegments(rawText: string): string[] {
   return splitWorkoutIntoSegmentsWithMultiplier(rawText).map((s) => s.text)
 }
 
-/** Extrae y consolida cada ejercicio estructurado (bloques xN, series, reps, tiempos, distancias y tonelaje) */
 export function parseStructuredExercises(rawText: string): StructuredExerciseItem[] {
   const segments = splitWorkoutIntoSegmentsWithMultiplier(rawText)
   const rawItems: StructuredExerciseItem[] = []
 
   for (const { text: seg, blockMultiplier } of segments) {
     const norm = normalizeSpanishNumbers(seg)
+      .replace(
+        /\b(?:y\s+)?(?:1|otra|otro)\s+(?:serie\s+)?(?:con|de|a)\s+(\d+(?:[.,]\d+)?\s*(?:kg|kilos?|k))\b/gi,
+        'y 1 serie con $1'
+      )
+      .replace(
+        /\b(?:y\s+)?(?:las?\s+)?otras?\s+(\d+)\s+(?:con|de|a)\s+(\d+(?:[.,]\d+)?\s*(?:kg|kilos?|k))\b/gi,
+        'y $1 series con $2'
+      )
     const meta = SEGMENT_CATALOG.find((c) => c.pattern.test(norm))
     if (!meta) continue
 
-    const isEachArm = /en\s+cada\s+(?:brazo|mano|mancuerna|lado)/i.test(norm)
-    const mult = isEachArm ? 2 : 1
+    const isTwoDumbbells =
+      /en\s+cada\s+(?:brazo|mano|mancuerna|lado)/i.test(norm) ||
+      /\b(?:pesas|mancuernas|dumbbells?|db)\s*(?:de\s*)?\d+/i.test(norm)
+    const mult = isTwoDumbbells ? 2 : 1
 
     const boxMatch = norm.match(/caj[oó]n\s*(?:a\s*)?(\d+)\s*cm/i)
-    const extraNote = boxMatch ? ` (cajón ${boxMatch[1]} cm)` : isEachArm ? ' (2 mancuernas)' : ''
+    const hasBand = /\bgoma\b|\bbanda\b|\bband\b/i.test(norm)
+    const extraNote = boxMatch
+      ? ` (cajón ${boxMatch[1]} cm)`
+      : isTwoDumbbells
+        ? ' (2 mancuernas)'
+        : hasBand
+          ? ' (con goma)'
+          : ''
 
-    const kgMatches = Array.from(norm.matchAll(/([+-]?\s*\d+(?:[.,]\d+)?)\s*(?:kg|kilos?)\b/gi))
+    // Detectar peso (kg, kilos, "5k" o errata "15 g" junto a goma)
+    const kgMatches = Array.from(norm.matchAll(/([+-]?\s*\d+(?:[.,]\d+)?)\s*(?:kg|kilos?|k)\b/gi))
+    const bandWeightMatch = hasBand ? norm.match(/\bgoma[^0-9]{0,20}(\d+(?:[.,]\d+)?)\s*(?:kg|kilos?|k|g)?\b/i) : null
+
     let maxWeightKg = 0
     if (kgMatches.length > 0) {
       const nums = kgMatches
         .map((m) => parseFloat(m[1].replace(/\s+/g, '').replace(',', '.')))
         .filter((n) => !Number.isNaN(n))
       if (nums.length > 0) {
-        maxWeightKg = Math.max(...nums) * mult
+        const rawMax = Math.max(...nums) * mult
+        maxWeightKg = hasBand ? -Math.abs(rawMax) : rawMax
+      }
+    } else if (bandWeightMatch) {
+      const val = parseFloat(bandWeightMatch[1].replace(',', '.'))
+      if (!Number.isNaN(val) && val > 0) {
+        maxWeightKg = -Math.abs(val)
       }
     }
 
-    // Caso 0A: Ergómetros o movimientos medidos por metros/kilómetros ("250m ski", "1km bike", "20m burpee broad jump")
+    // Caso 0A: Ergómetros o distancias
     const distMatch = norm.match(/(\d+(?:[.,]\d+)?)\s*(km|kil[oó]metros?|m|metros?)\b/i)
     if (meta.isErgOrDistance && distMatch) {
       const val = parseFloat(distMatch[1].replace(',', '.'))
@@ -273,7 +301,7 @@ export function parseStructuredExercises(rawText: string): StructuredExerciseIte
       continue
     }
 
-    // Caso 0B: Ejercicios isométricos o por tiempo ("2 series de 45 segundos con un descanso de 30 segundos")
+    // Caso 0B: Isométricos o por tiempo
     const workNorm = norm.replace(
       /(?:con\s*(?:un\s*)?)?descanso\s*(?:de\s*)?\d+\s*(?:segundos?|seg|s|minutos?|min)\b/gi,
       ''
@@ -330,10 +358,38 @@ export function parseStructuredExercises(rawText: string): StructuredExerciseIte
       continue
     }
 
-    // Caso A: Bloques progresivos con distintos pesos ("3 series con lastre de 5 kg la primera serie y 10 kg las otras dos, de 5 repeticiones")
+    // Caso A1: Bloques de series con distintos pesos sin reps explícitas ("2 series con 50 kg y otra con 60 kg")
+    const weightedSetBlocks = Array.from(
+      norm.matchAll(/\b(\d+)\s*(?:series?|veces|rondas?)\s*(?:con\s*|de\s*|a\s*)?(\d+(?:[.,]\d+)?)\s*(?:kg|kilos?|k)\b/gi)
+    )
+    if (weightedSetBlocks.length >= 2 && !/\d+\s*[xX×]\s*\d+/.test(norm)) {
+      const blocks = weightedSetBlocks.map((m) => ({
+        sets: parseInt(m[1], 10) * blockMultiplier,
+        kg: parseFloat(m[2].replace(',', '.')) * mult,
+      }))
+      const totalSets = blocks.reduce((s, b) => s + b.sets, 0)
+      const progMaxWeightKg = Math.max(...blocks.map((b) => b.kg))
+      const summary = blocks
+        .map((b) => `${b.sets} ${b.sets === 1 ? 'serie' : 'series'} (${b.kg} kg)`)
+        .join(' + ')
+
+      rawItems.push({
+        key: meta.key,
+        name: `${meta.label}${extraNote}`,
+        modality: meta.modality,
+        summary,
+        totalReps: totalSets * 5,
+        maxWeightKg: progMaxWeightKg,
+        tonnageKg: Math.round(blocks.reduce((s, b) => s + b.sets * 5 * b.kg, 0)),
+        isBodyweightLoad: meta.isBodyweightLoad,
+      })
+      continue
+    }
+
+    // Caso A2: Bloques progresivos con reps explícitas ("3 series con lastre de 5 kg la primera serie y 10 kg las otras dos, de 5 repeticiones")
     const repsPerSetMatch = norm.match(/de\s+(\d+)\s*repeticiones\s*cada\s*serie/i)
     const progressivePairs = Array.from(
-      norm.matchAll(/(\d+)\s*(?:kg|kilos?)\s*(?:la\s*primera\s*serie|las?\s*otras?\s*(\d+)|(\d+)\s*series?)?/gi)
+      norm.matchAll(/(\d+)\s*(?:kg|kilos?|k)\s*(?:la\s*primera\s*serie|las?\s*otras?\s*(\d+)|(\d+)\s*series?)?/gi)
     )
 
     if (repsPerSetMatch && progressivePairs.length >= 2) {
@@ -365,15 +421,30 @@ export function parseStructuredExercises(rawText: string): StructuredExerciseIte
       continue
     }
 
-    // Caso B: Múltiples bloques de series sin peso distinto ("1 serie de calentamiento de 3 y 4 series de 6")
+    // Caso B: Secuencias de repeticiones por serie ("4 series de 6x6x5x4", "3 series de 8x8x8", "6-6-5-4")
+    const chainMatch = norm.match(/\b(\d{1,2}(?:\s*[xX×-]\s*\d{1,2}){2,})\b/)
+
+    // Caso C: Múltiples bloques de series sin peso distinto ("1 serie de calentamiento de 3 y 4 series de 6")
     const multiSeries = Array.from(
-      norm.matchAll(/(\d+)\s*series?\s*(?:de\s*calentamiento\s*)?(?:de\s*)?(\d+)\b(?!\s*(?:kg|kilos?|cm|s|seg|m)\b)/gi)
+      norm.matchAll(/(\d+)\s*series?\s*(?:de\s*calentamiento\s*)?(?:de\s*)?(\d+)\b(?!\s*(?:kg|kilos?|k|cm|s|seg|m|[xX×-])\b)/gi)
     )
 
     let totalReps = 0
     let summary = ''
 
-    if (multiSeries.length > 0) {
+    if (chainMatch) {
+      const setReps = chainMatch[1]
+        .split(/\s*[xX×-]\s*/)
+        .map((n) => parseInt(n, 10))
+        .filter((n) => !Number.isNaN(n))
+      const oneRoundReps = setReps.reduce((sum, r) => sum + r, 0)
+      totalReps = oneRoundReps * blockMultiplier
+      const allEqual = setReps.every((r) => r === setReps[0])
+      const setsCount = setReps.length * blockMultiplier
+      summary = allEqual
+        ? `${setsCount}×${setReps[0]} (${totalReps} reps)`
+        : `${setReps.join('-')} (${totalReps} reps)`
+    } else if (multiSeries.length > 0) {
       const parts = multiSeries.map((m) => {
         const s = parseInt(m[1], 10) * blockMultiplier
         const r = parseInt(m[2], 10)
@@ -383,27 +454,28 @@ export function parseStructuredExercises(rawText: string): StructuredExerciseIte
       summary = parts.join(' + ')
     } else {
       const nxm = norm.match(/(\d+)\s*[xX×]\s*(\d+)\b/)
-      const sDeR = norm.match(/(\d+)\s*series?\s*(?:de\s*)?(\d+)\b(?!\s*(?:kg|kilos?|cm)\b)/)
+      const sDeR = norm.match(/(\d+)\s*series?\s*(?:de\s*)?(\d+)\b(?!\s*(?:kg|kilos?|k|cm)\b)/)
       const rYS = norm.match(/\bde\s+(\d{1,3})\b[^.\n]{0,30}\b(\d{1,2})\s*series?\b/)
 
       if (nxm) {
         const s = parseInt(nxm[1], 10) * blockMultiplier
         const r = parseInt(nxm[2], 10)
         totalReps = s * r
-        summary = `${s}×${r}`
+        summary = `${s}×${r} (${totalReps} reps)`
       } else if (sDeR) {
         const s = parseInt(sDeR[1], 10) * blockMultiplier
         const r = parseInt(sDeR[2], 10)
         totalReps = s * r
-        summary = `${s}×${r}`
+        summary = `${s}×${r} (${totalReps} reps)`
       } else if (rYS) {
         const r = parseInt(rYS[1], 10)
         const s = parseInt(rYS[2], 10) * blockMultiplier
         totalReps = s * r
-        summary = `${s}×${r}`
+        summary = `${s}×${r} (${totalReps} reps)`
       } else {
         const cleanNums = norm
-          .replace(/\d+(?:[.,]\d+)?\s*(?:kg|kilos?|cm)\b/g, '')
+          .replace(/\d+(?:[.,]\d+)?\s*(?:kg|kilos?|k|cm|g)\b/g, '')
+          .replace(/\b\d+\s*series?\b/g, '')
           .match(/\b(\d{1,3})\b/)
         const baseReps = cleanNums ? parseInt(cleanNums[1], 10) : 10
         totalReps = baseReps * blockMultiplier
@@ -414,8 +486,8 @@ export function parseStructuredExercises(rawText: string): StructuredExerciseIte
       }
     }
 
-    if (maxWeightKg > 0) {
-      const prefix = meta.isBodyweightLoad ? '+' : ''
+    if (maxWeightKg !== 0) {
+      const prefix = maxWeightKg > 0 && meta.isBodyweightLoad ? '+' : ''
       summary = `${summary} · ${prefix}${maxWeightKg} kg`
     }
 
@@ -433,7 +505,6 @@ export function parseStructuredExercises(rawText: string): StructuredExerciseIte
     })
   }
 
-  // Agrupar entradas repetidas del mismo ejercicio
   const consolidated: StructuredExerciseItem[] = []
   for (const item of rawItems) {
     const existing = consolidated.find((c) => c.key === item.key && c.name === item.name)
@@ -452,8 +523,9 @@ export function parseStructuredExercises(rawText: string): StructuredExerciseIte
     } else if (existing.isErgOrDistance && (existing.totalMeters ?? 0) > 0) {
       const m = existing.totalMeters ?? 0
       existing.summary = m >= 1000 ? `${+(m / 1000).toFixed(2)} km totales` : `${m} m totales`
-    } else if (existing.maxWeightKg > 0) {
-      existing.summary = `${existing.totalReps} reps totales · ${existing.isBodyweightLoad ? '+' : ''}${existing.maxWeightKg} kg`
+    } else if (existing.maxWeightKg !== 0) {
+      const prefix = existing.maxWeightKg > 0 && existing.isBodyweightLoad ? '+' : ''
+      existing.summary = `${existing.totalReps} reps totales · ${prefix}${existing.maxWeightKg} kg`
     } else {
       existing.summary = `${existing.totalReps} reps totales`
     }
@@ -805,7 +877,7 @@ export function computeWorkoutMetrics({
   const mergedReps: Record<string, number> = { ...repsMap }
 
   for (const s of structured) {
-    if (s.maxWeightKg > 0 && !(mergedWeights[s.key] > 0)) {
+    if (s.maxWeightKg !== 0 && !(mergedWeights[s.key] !== undefined && mergedWeights[s.key] !== 0)) {
       mergedWeights[s.key] = s.maxWeightKg
     }
     if (s.totalReps > 0) {
@@ -855,7 +927,7 @@ export function computeWorkoutMetrics({
 
     rawKcal +=
       Math.round(ex.kcalBase * Math.min(1.5, Math.max(0.5, intensityFactor))) +
-      Math.round(w * 1.2)
+      Math.round(Math.max(0, w) * 1.2)
 
     Object.entries(ex.muscles).forEach(([m, baseLvl]) => {
       const key = m as MuscleKey

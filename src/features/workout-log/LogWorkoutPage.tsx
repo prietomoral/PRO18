@@ -10,6 +10,7 @@ import {
   normalizeSpanishNumbers,
   parseStructuredExercises,
   parseWorkoutText,
+  type StructuredExerciseItem,
 } from '@/domain/workoutCalculator'
 import { calculateWorkoutXp, computeGamificationStats } from '@/domain/gamification'
 import { computeAchievements, detectNewPersonalRecords } from '@/domain/achievements'
@@ -28,6 +29,8 @@ interface WeightedExerciseRule {
 
 interface DetectedWeightedExercise extends WeightedExerciseRule {
   detectedKg: number | null
+  detectedSummary: string | null
+  detectedReps: number | null
 }
 
 interface ProgressiveSetRow {
@@ -100,6 +103,7 @@ const BASE_WEIGHTED_EXERCISES: WeightedExerciseRule[] = [
 
 const PACE_PRESETS = ['3:30/km', '4:00/km', '4:30/km', '5:00/km', '5:30/km', '6:00/km']
 const COACH_FEEDBACK_STORAGE_KEY = 'wod_ai_feedback_v1'
+const AI_EXERCISES_STORAGE_KEY = 'wod_ai_exercises_v1'
 
 function getStoredAiFeedback(workoutId?: string): string | null {
   if (!workoutId) return null
@@ -120,7 +124,31 @@ function saveStoredAiFeedback(workoutId: string, feedback: string) {
     map[workoutId] = feedback
     localStorage.setItem(COACH_FEEDBACK_STORAGE_KEY, JSON.stringify(map))
   } catch {
-    // ignorar errores de cuota en storage
+    // ignorar errores de cuota
+  }
+}
+
+function getStoredAiExercises(workoutId?: string): StructuredExerciseItem[] | null {
+  if (!workoutId) return null
+  try {
+    const raw = localStorage.getItem(AI_EXERCISES_STORAGE_KEY)
+    if (!raw) return null
+    const map = JSON.parse(raw) as Record<string, StructuredExerciseItem[]>
+    return Array.isArray(map[workoutId]) && map[workoutId].length > 0 ? map[workoutId] : null
+  } catch {
+    return null
+  }
+}
+
+function saveStoredAiExercises(workoutId: string, items: StructuredExerciseItem[]) {
+  if (!items || items.length === 0) return
+  try {
+    const raw = localStorage.getItem(AI_EXERCISES_STORAGE_KEY)
+    const map = raw ? (JSON.parse(raw) as Record<string, StructuredExerciseItem[]>) : {}
+    map[workoutId] = items
+    localStorage.setItem(AI_EXERCISES_STORAGE_KEY, JSON.stringify(map))
+  } catch {
+    // ignorar errores de cuota
   }
 }
 
@@ -154,7 +182,6 @@ function buildCoachFeedback(session: WorkoutSession, aiAdvice?: string | null): 
     (session.modalities?.W || 0) > 0 ||
     (session.modalities?.G || 0) > 0
 
-  // Running puro (sin bloques de fuerza/WOD)
   if (session.runningData && session.runningData.distanceKm > 0 && !hasStrengthOrWod) {
     const rd = session.runningData
     const isFast = rd.paceSecPerKm <= 275
@@ -174,7 +201,6 @@ function buildCoachFeedback(session: WorkoutSession, aiAdvice?: string | null): 
     return `${focus} ${caution}`
   }
 
-  // Sesión híbrida / Hyrox / WOD / Fuerza
   const topExercises = structured
     .slice(0, 3)
     .map((e) => e.name)
@@ -234,12 +260,12 @@ function detectWeightedExercises(text: string, rules: WeightedExerciseRule[]): D
 
       const structMatch = structured.find((s) => s.key === rule.key)
       let detectedKg: number | null =
-        structMatch && structMatch.maxWeightKg > 0 ? structMatch.maxWeightKg : null
+        structMatch && structMatch.maxWeightKg !== 0 ? structMatch.maxWeightKg : null
 
       if (detectedKg === null) {
         const afterSlice = normalizedText.slice(start, Math.min(normalizedText.length, end + 65))
         const allKgMatches = Array.from(
-          afterSlice.matchAll(/([+-]?\s*\d+(?:[.,]\d+)?)\s*(?:kg|kilos?|lb|libras?)\b/gi)
+          afterSlice.matchAll(/([+-]?\s*\d+(?:[.,]\d+)?)\s*(?:kg|kilos?|k|lb|libras?)\b/gi)
         )
         if (allKgMatches.length > 0) {
           const parsedNums = allKgMatches
@@ -257,7 +283,12 @@ function detectWeightedExercises(text: string, rules: WeightedExerciseRule[]): D
       }
 
       claimedRanges.push([start, end + 12])
-      results.push({ ...rule, detectedKg })
+      results.push({
+        ...rule,
+        detectedKg,
+        detectedSummary: structMatch?.summary ?? null,
+        detectedReps: structMatch && structMatch.totalReps > 0 ? structMatch.totalReps : null,
+      })
       break
     }
   }
@@ -337,7 +368,7 @@ function extractWeightsFromText(text?: string, rules: WeightedExerciseRule[] = B
 
   const structured = parseStructuredExercises(text)
   for (const s of structured) {
-    if (s.maxWeightKg > 0) {
+    if (s.maxWeightKg !== 0) {
       found[s.key] = s.maxWeightKg
     }
   }
@@ -361,7 +392,7 @@ function extractWeightsFromText(text?: string, rules: WeightedExerciseRule[] = B
 
       const afterSlice = normalized.slice(start, Math.min(normalized.length, end + 65))
       const kgMatches = Array.from(
-        afterSlice.matchAll(/([+-]?\s*\d+(?:[.,]\d+)?)\s*(?:kg|kilos?)\b/gi)
+        afterSlice.matchAll(/([+-]?\s*\d+(?:[.,]\d+)?)\s*(?:kg|kilos?|k)\b/gi)
       )
       if (kgMatches.length > 0) {
         const vals = kgMatches
@@ -424,12 +455,14 @@ export function LogWorkoutPage() {
   const [saving, setSaving] = useState(false)
   const [toastMsg, setToastMsg] = useState<string | null>(null)
   const [lastAiAdvice, setLastAiAdvice] = useState<string | null>(null)
+  const [lastAiExercises, setLastAiExercises] = useState<StructuredExerciseItem[] | null>(null)
   const [lastSavedSession, setLastSavedSession] = useState<WorkoutSession | null>(null)
 
+  const [showManualTuning, setShowManualTuning] = useState(false)
   const [customWeights, setCustomWeights] = useState<Record<string, string>>({})
+  const [customReps, setCustomReps] = useState<Record<string, string>>({})
   const [progressiveSets, setProgressiveSets] = useState<Record<string, ProgressiveSetRow[]>>({})
   const [cardioPaceOrTime, setCardioPaceOrTime] = useState('')
-  const [showMissingPrompt, setShowMissingPrompt] = useState(false)
 
   const weightedRules = useMemo<WeightedExerciseRule[]>(() => {
     const merged: WeightedExerciseRule[] = BASE_WEIGHTED_EXERCISES.map((base) => {
@@ -516,6 +549,10 @@ export function LogWorkoutPage() {
     setCustomWeights((prev) => ({ ...prev, [rule.key]: value }))
   }
 
+  function handleSelectExerciseReps(exKey: string, value: string) {
+    setCustomReps((prev) => ({ ...prev, [exKey]: value }))
+  }
+
   function handleAddProgressiveBlock(exKey: string) {
     setProgressiveSets((prev) => {
       const current = prev[exKey] ?? []
@@ -552,26 +589,42 @@ export function LogWorkoutPage() {
   function buildEnrichedWorkoutData(baseText: string) {
     let enrichedText = baseText.trim()
     const finalWeights: Record<string, number> = extractWeightsFromText(enrichedText, weightedRules)
+    const finalRepsMap: Record<string, number> = {}
     let progressiveTonnage = 0
     const structuredNow = parseStructuredExercises(enrichedText)
 
     for (const item of detectedWeights) {
       const structForItem = structuredNow.find((s) => s.key === item.key)
-      const repsForItem = structForItem && structForItem.totalReps > 0 ? structForItem.totalReps : 15
+      const overrideRepsVal = customReps[item.key]?.trim()
+      const parsedOverrideReps = overrideRepsVal ? parseInt(overrideRepsVal, 10) : NaN
+      const repsForItem =
+        !Number.isNaN(parsedOverrideReps) && parsedOverrideReps > 0
+          ? parsedOverrideReps
+          : structForItem && structForItem.totalReps > 0
+            ? structForItem.totalReps
+            : 15
+
+      finalRepsMap[item.key] = repsForItem
+
       const blocks = (progressiveSets[item.key] ?? []).filter(
         (b) => Number(b.sets) > 0 && Number(b.reps) > 0
       )
 
       if (blocks.length > 0) {
         let maxBlockKg = 0
+        let totalBlockReps = 0
         for (const b of blocks) {
           const s = Math.max(1, Math.round(Number(b.sets)))
           const r = Math.max(1, Math.round(Number(b.reps)))
           const k = Number(b.kg) || 0
+          totalBlockReps += s * r
           if (k > 0) {
             progressiveTonnage += s * r * k
             if (k > maxBlockKg) maxBlockKg = k
           }
+        }
+        if (totalBlockReps > 0) {
+          finalRepsMap[item.key] = totalBlockReps
         }
         if (maxBlockKg > 0) {
           finalWeights[item.key] = maxBlockKg
@@ -616,10 +669,10 @@ export function LogWorkoutPage() {
       }
     }
 
-    return { enrichedText, finalWeights, newMaxRecords, progressiveTonnage }
+    return { enrichedText, finalWeights, finalRepsMap, newMaxRecords, progressiveTonnage }
   }
 
-  async function handleAnalyzeAndSave(skipPrompts = false) {
+  async function handleAnalyzeAndSave() {
     if (isListening) stopListening()
 
     const trimmed = rawText.trim()
@@ -634,33 +687,24 @@ export function LogWorkoutPage() {
       return
     }
 
-    const unfilledWeights = detectedWeights.some(
-      (r) =>
-        !r.isBodyweightLoad &&
-        r.detectedKg === null &&
-        !(parseFloat((customWeights[r.key] || '').replace(',', '.')) > 0) &&
-        (progressiveSets[r.key]?.length ?? 0) === 0
-    )
-
-    if (!skipPrompts && unfilledWeights) {
-      setShowMissingPrompt(true)
-      showBanner('💡 Completa el peso usado abajo para un cálculo exacto, o pulsa "Guardar igualmente".')
-      return
-    }
-
     setSaving(true)
     setLastAiAdvice(null)
+    setLastAiExercises(null)
+
     try {
       const prevLevel = rpgStats.level
       const prevUnlockedIds = new Set(achievements.filter((a) => a.unlocked).map((a) => a.id))
 
-      const { enrichedText, finalWeights, newMaxRecords, progressiveTonnage } =
+      const { enrichedText, finalWeights, finalRepsMap, newMaxRecords, progressiveTonnage } =
         buildEnrichedWorkoutData(trimmed)
 
       const matched = parseWorkoutText(enrichedText)
       let metrics: ReturnType<typeof computeWorkoutMetrics> | undefined
       let aiFallbackNotice: string | null = null
       let aiFeedbackText: string | null = null
+      let aiParsedExercises: StructuredExerciseItem[] | null = null
+      let mergedWeights = { ...finalWeights }
+      let mergedRepsMap = { ...finalRepsMap }
 
       const structuredSummary = parseStructuredExercises(enrichedText)
         .map((s) => `${s.name}: ${s.summary}`)
@@ -676,7 +720,7 @@ export function LogWorkoutPage() {
         date: date || todayIso,
         exercises: matched,
         weights: finalWeights,
-        repsMap: {},
+        repsMap: finalRepsMap,
         profile,
         overrideTonnage: progressiveTonnage > 0 ? progressiveTonnage : undefined,
       })
@@ -690,9 +734,12 @@ export function LogWorkoutPage() {
             recentWorkouts: recentContext,
             weights: finalWeights,
             tonnage: localMetrics.tonnage,
+            kcal: localMetrics.kcal,
+            modalities: localMetrics.modalities,
+            muscles: localMetrics.muscles,
             runningData: localMetrics.runningData,
             weightKg: profile?.weightKg ?? 75,
-            requestCoachFeedback: true,
+            profile,
           },
         })
 
@@ -708,6 +755,18 @@ export function LogWorkoutPage() {
                     ? aiData.summary
                     : null
 
+          if (Array.isArray(aiData.exercises) && aiData.exercises.length > 0) {
+            aiParsedExercises = aiData.exercises
+          }
+
+          if (aiData.weights && typeof aiData.weights === 'object') {
+            mergedWeights = { ...aiData.weights, ...mergedWeights }
+          }
+
+          if (aiData.repsMap && typeof aiData.repsMap === 'object') {
+            mergedRepsMap = { ...aiData.repsMap, ...mergedRepsMap }
+          }
+
           if (typeof aiData.kcal === 'number') {
             const aiTonnage = typeof aiData.tonnage === 'number' ? aiData.tonnage : 0
             const bestTonnage = Math.max(progressiveTonnage, localMetrics.tonnage || 0, aiTonnage)
@@ -720,17 +779,22 @@ export function LogWorkoutPage() {
               burgers: +(bestKcal / 500).toFixed(2),
               beers: +(bestKcal / 150).toFixed(2),
               muscles: Object.keys(aiData.muscles || {}).length > 0 ? aiData.muscles : localMetrics.muscles,
-              weights: finalWeights,
+              weights: mergedWeights,
+              repsMap: mergedRepsMap,
             }
           } else {
-            metrics = localMetrics
+            metrics = {
+              ...localMetrics,
+              weights: mergedWeights,
+              repsMap: mergedRepsMap,
+            }
           }
         } else {
           const rawErr = String(aiData?.error || aiError?.message || '')
           const isOverloaded = /high demand|overloaded|429|503|quota/i.test(rawErr)
           aiFallbackNotice = isOverloaded
             ? 'ℹ️ IA saturada: calculado con el motor local.'
-            : 'ℹ️ IA sin feedback: calculado con el motor local.'
+            : 'ℹ️ IA sin respuesta: calculado con el motor local.'
           metrics = localMetrics
         }
       } catch {
@@ -739,7 +803,7 @@ export function LogWorkoutPage() {
       }
 
       if (metrics && (metrics.tonnage || 0) <= 0) {
-        const estimatedTon = Object.entries(finalWeights)
+        const estimatedTon = Object.entries(mergedWeights)
           .filter(([, kg]) => kg > 0)
           .reduce((sum, [key, kg]) => sum + kg * (metrics?.repsMap?.[key] || 15), 0)
         if (estimatedTon > 0) {
@@ -750,6 +814,10 @@ export function LogWorkoutPage() {
       const saved = await addWorkout(user.id, profile?.fullName || 'Atleta', metrics)
       const coachAdvice = buildCoachFeedback(saved, aiFeedbackText)
       saveStoredAiFeedback(saved.id, coachAdvice)
+      if (aiParsedExercises) {
+        saveStoredAiExercises(saved.id, aiParsedExercises)
+        setLastAiExercises(aiParsedExercises)
+      }
       setLastSavedSession(saved)
       setLastAiAdvice(coachAdvice)
 
@@ -757,7 +825,7 @@ export function LogWorkoutPage() {
       let syncedRunningPrs: string[] = []
       try {
         const positiveWeightsOnly = Object.fromEntries(
-          Object.entries(finalWeights).filter(([, kg]) => kg > 0)
+          Object.entries(mergedWeights).filter(([, kg]) => kg > 0)
         )
         syncedCatalogRms = await syncWeightsToRms(user.id, enrichedText, positiveWeightsOnly)
         syncedRunningPrs = await syncRunningPrs(user.id, saved.runningData)
@@ -797,9 +865,10 @@ export function LogWorkoutPage() {
 
       setRawText('')
       setCustomWeights({})
+      setCustomReps({})
       setProgressiveSets({})
       setCardioPaceOrTime('')
-      setShowMissingPrompt(false)
+      setShowManualTuning(false)
 
       const compactBanner = [
         `✅ Guardado: +${gainedXp} XP · ${saved.kcal} kcal` +
@@ -832,6 +901,7 @@ export function LogWorkoutPage() {
       if (lastSavedSession?.id === id) {
         setLastSavedSession(null)
         setLastAiAdvice(null)
+        setLastAiExercises(null)
       }
       showBanner('🗑️ Entrenamiento eliminado')
     } catch (err) {
@@ -860,6 +930,14 @@ export function LogWorkoutPage() {
 
   const structuredExercises = useMemo(() => {
     if (!displayedWorkout) return []
+    const aiSaved =
+      displayedWorkout.id === lastSavedSession?.id && lastAiExercises
+        ? lastAiExercises
+        : getStoredAiExercises(displayedWorkout.id)
+    if (aiSaved && aiSaved.length > 0) {
+      return aiSaved
+    }
+
     const base = parseStructuredExercises(displayedWorkout.rawText)
     const savedWeights = (displayedWorkout.weights ?? {}) as Record<string, number>
     return base.map((item) => {
@@ -874,7 +952,7 @@ export function LogWorkoutPage() {
       }
       return item
     })
-  }, [displayedWorkout])
+  }, [displayedWorkout, lastSavedSession?.id, lastAiExercises])
 
   return (
     <div>
@@ -917,11 +995,11 @@ export function LogWorkoutPage() {
       )}
 
       <div className="grid-2">
-        {/* COLUMNA IZQUIERDA: REGISTRO LIMPIO */}
+        {/* COLUMNA IZQUIERDA: REGISTRO AUTOMÁTICO EN 1 PASO */}
         <div className="card">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
             <h2>🏋️ Nuevo Entrenamiento</h2>
-            <span className="brand-pill">IA · VOZ + TEXTO</span>
+            <span className="brand-pill">IA · AUTOMÁTICO</span>
           </div>
 
           <label>Fecha de la sesión</label>
@@ -950,7 +1028,7 @@ export function LogWorkoutPage() {
           </div>
 
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6, gap: 8 }}>
-            <label style={{ marginBottom: 0 }}>Describe o dicta qué has entrenado</label>
+            <label style={{ marginBottom: 0 }}>Dicta o escribe tu entreno libremente</label>
             <button
               type="button"
               onClick={toggleListening}
@@ -984,7 +1062,7 @@ export function LogWorkoutPage() {
                 marginBottom: 8,
               }}
             >
-              💡 En este navegador de escritorio puedes usar el dictado del teclado (<kbd>Win + H</kbd> en Windows o <kbd>Fn</kbd> x2 en Mac) directamente dentro del cuadro de texto, o abrir la web en Chrome/Safari móvil para usar el botón 🎙️.
+              💡 Puedes usar el dictado del teclado (<kbd>Win + H</kbd> en Windows o <kbd>Fn</kbd> x2 en Mac) directamente en el cuadro de texto.
             </div>
           )}
 
@@ -1001,7 +1079,7 @@ export function LogWorkoutPage() {
                 fontWeight: 600,
               }}
             >
-              🔴 Escuchando en español... {interimText ? `"${interimText}"` : 'Habla ahora (ej: "Running 10 km a 4:35/km" o "4x8 dominadas con goma de 10 kg")'}
+              🔴 Escuchando... {interimText ? `"${interimText}"` : 'Habla con total naturalidad, la IA extraerá series, pesos y repeticiones automáticamente.'}
             </div>
           )}
 
@@ -1023,226 +1101,269 @@ export function LogWorkoutPage() {
 
           <textarea
             rows={5}
-            placeholder="Pulsa '🎙️ Dictar entreno' al acabar de entrenar o escríbelo aquí (ej: 8 km running a 4:45/km, 5K en 21:30, 100 Wall Balls...)..."
+            placeholder="Dicta o escribe tal cual como entrenas (ej: dominadas con goma de 15 kg 4x6, peso muerto 2 series con 50 kg y otra con 60 kg, 8 km running a 4:45/km...)..."
             value={rawText}
             onChange={(e) => setRawText(e.target.value)}
           />
 
-          {/* PANEL DINÁMICO: PREGUNTA Y PERMITE AJUSTAR PESOS, SERIES PROGRESIVAS Y TIEMPOS */}
+          {/* AJUSTE MANUAL OPCIONAL Y PLEGADO POR DEFECTO */}
           {hasPendingQuestions && (
-            <div
-              style={{
-                marginTop: 10,
-                marginBottom: 12,
-                padding: '12px 14px',
-                borderRadius: 12,
-                background: 'rgba(249, 115, 22, 0.08)',
-                border: `1px solid ${showMissingPrompt ? '#f97316' : 'rgba(249, 115, 22, 0.35)'}`,
-              }}
-            >
-              <div style={{ fontSize: '0.82rem', fontWeight: 800, color: 'var(--accent)', marginBottom: 8 }}>
-                🎯 Detalles para afinar el cálculo y tus marcas en la biblioteca:
-              </div>
+            <div style={{ marginTop: 6, marginBottom: 12 }}>
+              <button
+                type="button"
+                onClick={() => setShowManualTuning((v) => !v)}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  color: 'var(--muted)',
+                  fontSize: '0.78rem',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  padding: '4px 0',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                }}
+              >
+                <span>{showManualTuning ? '▾' : '▸'}</span>
+                <span>
+                  ⚙️ Ajustar pesos o series manualmente ({detectedWeights.length + (cardioSession.detected ? 1 : 0)} detectados automáticamente)
+                </span>
+              </button>
 
-              {cardioSession.detected && (
-                <div style={{ marginBottom: detectedWeights.length > 0 ? 12 : 0 }}>
-                  <div style={{ fontSize: '0.8rem', color: 'var(--text)', marginBottom: 6, fontWeight: 600 }}>
-                    🏃 Tiempo total o ritmo medio en <strong>{cardioSession.distanceLabel}</strong>:
-                  </div>
-                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 6 }}>
-                    {PACE_PRESETS.map((preset) => (
-                      <button
-                        key={preset}
-                        type="button"
-                        onClick={() => setCardioPaceOrTime(preset)}
-                        style={{
-                          padding: '4px 9px',
-                          borderRadius: 8,
-                          fontSize: '0.76rem',
-                          fontWeight: 700,
-                          cursor: 'pointer',
-                          border: '1px solid var(--border)',
-                          background: effectiveCardioPace === preset ? 'var(--accent)' : 'var(--surface-2)',
-                          color: effectiveCardioPace === preset ? '#fff' : 'var(--text)',
-                        }}
-                      >
-                        {preset}
-                      </button>
-                    ))}
-                  </div>
-                  <input
-                    type="text"
-                    placeholder="Ej: 22:30 (tiempo total) o 4:30/km (ritmo medio)"
-                    value={cardioPaceOrTime || cardioSession.detectedPaceOrTime || ''}
-                    onChange={(e) => setCardioPaceOrTime(e.target.value)}
-                    style={{ marginBottom: 0, fontSize: '0.84rem' }}
-                  />
-                </div>
-              )}
-
-              {detectedWeights.map((rule) => {
-                const hasCustomOverride = Object.prototype.hasOwnProperty.call(customWeights, rule.key)
-                const currentVal = hasCustomOverride
-                  ? customWeights[rule.key]
-                  : rule.detectedKg !== null
-                    ? String(rule.detectedKg)
-                    : ''
-                const effectiveKg = currentVal !== '' ? parseFloat(currentVal) : null
-                const prevMax = historicalMaxWeights[rule.key] ?? 0
-                const blocks = progressiveSets[rule.key] ?? []
-
-                return (
-                  <div key={rule.key} style={{ marginTop: 10 }}>
-                    <div
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        flexWrap: 'wrap',
-                        gap: 4,
-                        marginBottom: 6,
-                      }}
-                    >
-                      <span style={{ fontSize: '0.8rem', color: 'var(--text)', fontWeight: 600 }}>
-                        🏋️ {rule.isBodyweightLoad ? 'Asistencia goma (-kg) / Lastre (+kg) en' : 'Peso usado en'}{' '}
-                        <strong>{rule.label}</strong>:
-                      </span>
-                      {prevMax > 0 && (
-                        <span style={{ fontSize: '0.74rem', color: 'var(--green)', fontWeight: 700 }}>
-                          🏆 RM / Máx: {rule.isBodyweightLoad ? `+${prevMax} kg` : `${prevMax} kg`}
-                        </span>
-                      )}
-                    </div>
-
-                    {blocks.length === 0 ? (
-                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-                        {rule.quickKg.map((kg) => {
-                          const active = effectiveKg === kg
-                          const isBandBtn = Boolean(rule.isBodyweightLoad && kg < 0)
-                          const btnText = formatSignedKg(kg, rule.isBodyweightLoad)
-                          return (
-                            <button
-                              key={kg}
-                              type="button"
-                              onClick={() => handleSelectExerciseWeight(rule, String(kg))}
-                              style={{
-                                padding: '4px 10px',
-                                borderRadius: 8,
-                                fontSize: '0.78rem',
-                                fontWeight: 800,
-                                cursor: 'pointer',
-                                border: '1px solid var(--border)',
-                                background: active
-                                  ? isBandBtn
-                                    ? '#3b82f6'
-                                    : 'var(--accent)'
-                                  : 'var(--surface-2)',
-                                color: active ? '#fff' : isBandBtn ? '#2563eb' : 'var(--text)',
-                              }}
-                            >
-                              {btnText}
-                            </button>
-                          )
-                        })}
-                        <input
-                          type="number"
-                          step="0.5"
-                          placeholder={rule.isBodyweightLoad ? '-12 o +15' : 'Otro kg'}
-                          value={currentVal}
-                          onChange={(e) => handleSelectExerciseWeight(rule, e.target.value)}
-                          style={{ width: 96, marginBottom: 0, padding: '5px 8px', fontSize: '0.82rem' }}
-                        />
+              {showManualTuning && (
+                <div
+                  style={{
+                    marginTop: 8,
+                    padding: '12px 14px',
+                    borderRadius: 12,
+                    background: 'rgba(249, 115, 22, 0.08)',
+                    border: '1px solid rgba(249, 115, 22, 0.35)',
+                  }}
+                >
+                  {cardioSession.detected && (
+                    <div style={{ marginBottom: detectedWeights.length > 0 ? 12 : 0 }}>
+                      <div style={{ fontSize: '0.8rem', color: 'var(--text)', marginBottom: 6, fontWeight: 600 }}>
+                        🏃 Tiempo total o ritmo medio en <strong>{cardioSession.distanceLabel}</strong>:
                       </div>
-                    ) : (
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                        {blocks.map((b) => (
-                          <div key={b.id} style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
-                            <input
-                              type="number"
-                              min="1"
-                              value={b.sets}
-                              onChange={(e) => handleUpdateProgressiveBlock(rule.key, b.id, 'sets', e.target.value)}
-                              style={{ width: 58, marginBottom: 0, padding: '5px 8px', fontSize: '0.82rem' }}
-                              placeholder="Series"
-                            />
-                            <span style={{ fontSize: '0.8rem', fontWeight: 700 }}>series ×</span>
-                            <input
-                              type="number"
-                              min="1"
-                              value={b.reps}
-                              onChange={(e) => handleUpdateProgressiveBlock(rule.key, b.id, 'reps', e.target.value)}
-                              style={{ width: 58, marginBottom: 0, padding: '5px 8px', fontSize: '0.82rem' }}
-                              placeholder="Reps"
-                            />
-                            <span style={{ fontSize: '0.8rem', fontWeight: 700 }}>reps con</span>
-                            <input
-                              type="number"
-                              step="0.5"
-                              value={b.kg}
-                              onChange={(e) => handleUpdateProgressiveBlock(rule.key, b.id, 'kg', e.target.value)}
-                              style={{ width: 72, marginBottom: 0, padding: '5px 8px', fontSize: '0.82rem' }}
-                              placeholder="kg"
-                            />
-                            <span style={{ fontSize: '0.8rem', fontWeight: 700 }}>kg</span>
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveProgressiveBlock(rule.key, b.id)}
-                              style={{
-                                background: 'none',
-                                border: 'none',
-                                color: '#ef4444',
-                                fontWeight: 900,
-                                cursor: 'pointer',
-                                fontSize: '0.9rem',
-                              }}
-                              title="Quitar bloque"
-                            >
-                              ✕
-                            </button>
-                          </div>
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 6 }}>
+                        {PACE_PRESETS.map((preset) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() => setCardioPaceOrTime(preset)}
+                            style={{
+                              padding: '4px 9px',
+                              borderRadius: 8,
+                              fontSize: '0.76rem',
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                              border: '1px solid var(--border)',
+                              background: effectiveCardioPace === preset ? 'var(--accent)' : 'var(--surface-2)',
+                              color: effectiveCardioPace === preset ? '#fff' : 'var(--text)',
+                            }}
+                          >
+                            {preset}
+                          </button>
                         ))}
                       </div>
-                    )}
+                      <input
+                        type="text"
+                        placeholder="Ej: 22:30 (tiempo total) o 4:30/km (ritmo medio)"
+                        value={cardioPaceOrTime || cardioSession.detectedPaceOrTime || ''}
+                        onChange={(e) => setCardioPaceOrTime(e.target.value)}
+                        style={{ marginBottom: 0, fontSize: '0.84rem' }}
+                      />
+                    </div>
+                  )}
 
-                    <div style={{ marginTop: 6 }}>
-                      <button
-                        type="button"
-                        onClick={() => handleAddProgressiveBlock(rule.key)}
+                  {detectedWeights.map((rule) => {
+                    const hasCustomOverride = Object.prototype.hasOwnProperty.call(customWeights, rule.key)
+                    const currentVal = hasCustomOverride
+                      ? customWeights[rule.key]
+                      : rule.detectedKg !== null
+                        ? String(rule.detectedKg)
+                        : ''
+                    const hasRepsOverride = Object.prototype.hasOwnProperty.call(customReps, rule.key)
+                    const currentRepsVal = hasRepsOverride
+                      ? customReps[rule.key]
+                      : rule.detectedReps !== null
+                        ? String(rule.detectedReps)
+                        : ''
+                    const effectiveKg = currentVal !== '' ? parseFloat(currentVal) : null
+                    const prevMax = historicalMaxWeights[rule.key] ?? 0
+                    const blocks = progressiveSets[rule.key] ?? []
+
+                    return (
+                      <div
+                        key={rule.key}
                         style={{
-                          background: 'var(--surface-2)',
-                          border: '1px dashed var(--accent)',
-                          color: 'var(--accent)',
-                          padding: '4px 10px',
-                          borderRadius: 8,
-                          fontSize: '0.75rem',
-                          fontWeight: 800,
-                          cursor: 'pointer',
+                          marginTop: 10,
+                          paddingTop: 10,
+                          borderTop: '1px solid rgba(249, 115, 22, 0.2)',
                         }}
                       >
-                        + Añadir bloque de series/kilos progresivos
-                      </button>
-                    </div>
-                  </div>
-                )
-              })}
+                        <div
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            flexWrap: 'wrap',
+                            gap: 6,
+                            marginBottom: 6,
+                          }}
+                        >
+                          <span style={{ fontSize: '0.82rem', color: 'var(--text)', fontWeight: 700 }}>
+                            🏋️ {rule.label}
+                          </span>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                            {rule.detectedSummary && (
+                              <span
+                                style={{
+                                  fontSize: '0.74rem',
+                                  fontWeight: 800,
+                                  padding: '2px 8px',
+                                  borderRadius: 6,
+                                  background: 'rgba(249, 115, 22, 0.16)',
+                                  color: 'var(--accent)',
+                                }}
+                              >
+                                📊 {rule.detectedSummary}
+                              </span>
+                            )}
+                            {prevMax > 0 && (
+                              <span style={{ fontSize: '0.74rem', color: 'var(--green)', fontWeight: 700 }}>
+                                🏆 RM / Máx: {rule.isBodyweightLoad ? `+${prevMax} kg` : `${prevMax} kg`}
+                              </span>
+                            )}
+                          </div>
+                        </div>
 
-              {showMissingPrompt && (
-                <div style={{ marginTop: 10, textAlign: 'right' }}>
-                  <button
-                    type="button"
-                    onClick={() => handleAnalyzeAndSave(true)}
-                    disabled={saving}
-                    style={{
-                      background: 'none',
-                      border: 'none',
-                      color: 'var(--muted)',
-                      fontSize: '0.78rem',
-                      textDecoration: 'underline',
-                      cursor: 'pointer',
-                    }}
-                  >
-                    Guardar igualmente sin completar estos datos →
-                  </button>
+                        {blocks.length === 0 ? (
+                          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                            {rule.quickKg.map((kg) => {
+                              const active = effectiveKg === kg
+                              const isBandBtn = Boolean(rule.isBodyweightLoad && kg < 0)
+                              const btnText = formatSignedKg(kg, rule.isBodyweightLoad)
+                              return (
+                                <button
+                                  key={kg}
+                                  type="button"
+                                  onClick={() => handleSelectExerciseWeight(rule, String(kg))}
+                                  style={{
+                                    padding: '4px 10px',
+                                    borderRadius: 8,
+                                    fontSize: '0.78rem',
+                                    fontWeight: 800,
+                                    cursor: 'pointer',
+                                    border: '1px solid var(--border)',
+                                    background: active
+                                      ? isBandBtn
+                                        ? '#3b82f6'
+                                        : 'var(--accent)'
+                                      : 'var(--surface-2)',
+                                    color: active ? '#fff' : isBandBtn ? '#2563eb' : 'var(--text)',
+                                  }}
+                                >
+                                  {btnText}
+                                </button>
+                              )
+                            })}
+                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                              <span style={{ fontSize: '0.74rem', color: 'var(--muted)', fontWeight: 700 }}>Kg:</span>
+                              <input
+                                type="number"
+                                step="0.5"
+                                placeholder={rule.isBodyweightLoad ? '-12/+15' : 'kg'}
+                                value={currentVal}
+                                onChange={(e) => handleSelectExerciseWeight(rule, e.target.value)}
+                                style={{ width: 78, marginBottom: 0, padding: '5px 8px', fontSize: '0.82rem' }}
+                              />
+                            </div>
+                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                              <span style={{ fontSize: '0.74rem', color: 'var(--muted)', fontWeight: 700 }}>Reps:</span>
+                              <input
+                                type="number"
+                                min="1"
+                                placeholder="Reps"
+                                value={currentRepsVal}
+                                onChange={(e) => handleSelectExerciseReps(rule.key, e.target.value)}
+                                style={{ width: 68, marginBottom: 0, padding: '5px 8px', fontSize: '0.82rem' }}
+                              />
+                            </div>
+                          </div>
+                        ) : (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                            {blocks.map((b) => (
+                              <div key={b.id} style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                                <input
+                                  type="number"
+                                  min="1"
+                                  value={b.sets}
+                                  onChange={(e) => handleUpdateProgressiveBlock(rule.key, b.id, 'sets', e.target.value)}
+                                  style={{ width: 58, marginBottom: 0, padding: '5px 8px', fontSize: '0.82rem' }}
+                                  placeholder="Series"
+                                />
+                                <span style={{ fontSize: '0.8rem', fontWeight: 700 }}>series ×</span>
+                                <input
+                                  type="number"
+                                  min="1"
+                                  value={b.reps}
+                                  onChange={(e) => handleUpdateProgressiveBlock(rule.key, b.id, 'reps', e.target.value)}
+                                  style={{ width: 58, marginBottom: 0, padding: '5px 8px', fontSize: '0.82rem' }}
+                                  placeholder="Reps"
+                                />
+                                <span style={{ fontSize: '0.8rem', fontWeight: 700 }}>reps con</span>
+                                <input
+                                  type="number"
+                                  step="0.5"
+                                  value={b.kg}
+                                  onChange={(e) => handleUpdateProgressiveBlock(rule.key, b.id, 'kg', e.target.value)}
+                                  style={{ width: 72, marginBottom: 0, padding: '5px 8px', fontSize: '0.82rem' }}
+                                  placeholder="kg"
+                                />
+                                <span style={{ fontSize: '0.8rem', fontWeight: 700 }}>kg</span>
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveProgressiveBlock(rule.key, b.id)}
+                                  style={{
+                                    background: 'none',
+                                    border: 'none',
+                                    color: '#ef4444',
+                                    fontWeight: 900,
+                                    cursor: 'pointer',
+                                    fontSize: '0.9rem',
+                                  }}
+                                  title="Quitar bloque"
+                                >
+                                  ✕
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        <div style={{ marginTop: 6 }}>
+                          <button
+                            type="button"
+                            onClick={() => handleAddProgressiveBlock(rule.key)}
+                            style={{
+                              background: 'var(--surface-2)',
+                              border: '1px dashed var(--accent)',
+                              color: 'var(--accent)',
+                              padding: '4px 10px',
+                              borderRadius: 8,
+                              fontSize: '0.75rem',
+                              fontWeight: 800,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            + Añadir bloque de series/kilos progresivos
+                          </button>
+                        </div>
+                      </div>
+                    )
+                  })}
                 </div>
               )}
             </div>
@@ -1251,11 +1372,11 @@ export function LogWorkoutPage() {
           <button
             type="button"
             className="btn-primary"
-            onClick={() => handleAnalyzeAndSave(false)}
+            onClick={handleAnalyzeAndSave}
             disabled={saving}
             style={{ width: '100%' }}
           >
-            {saving ? 'Analizando sesión...' : '⚡ Analizar y Guardar Sesión'}
+            {saving ? '🤖 IA interpretando y guardando...' : '⚡ Analizar y Guardar Sesión'}
           </button>
         </div>
 
@@ -1272,7 +1393,7 @@ export function LogWorkoutPage() {
 
           {!displayedWorkout ? (
             <div style={{ color: 'var(--muted)', padding: '36px 12px', textAlign: 'center', fontSize: '0.9rem' }}>
-              Dicta o escribe tu carrera, sesión de calistenia o WOD para calcular calorías según tu perfil ({profile?.weightKg ?? 75} kg), recibir feedback del entrenador y ver el mapa muscular.
+              Dicta o escribe tu carrera, sesión de calistenia o WOD para que la IA calcule calorías según tu perfil ({profile?.weightKg ?? 75} kg), desglose cada ejercicio y genere el mapa muscular.
             </div>
           ) : (
             (() => {
