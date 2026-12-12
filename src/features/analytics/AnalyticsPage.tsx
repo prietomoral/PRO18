@@ -290,38 +290,83 @@ export function AnalyticsPage() {
   }, [myWorkouts])
 
   // ---------------------------------------------------------------------------
-  // 5. RATIO CARGA AGUDA VS CRÓNICA (ACWR)
+  // 5. RATIO CARGA AGUDA VS CRÓNICA (ACWR CALIBRADO LOS PRIMEROS 28 DÍAS)
   // ---------------------------------------------------------------------------
   const acwrData = useMemo(() => {
+    if (myWorkouts.length === 0) {
+      return {
+        points: ['-5s', '-4s', '-3s', '-2s', '-1s', 'Hoy'].map((label) => ({
+          label,
+          ratio: 1.0,
+        })),
+        currentRatio: 1.0,
+        isCalibrating: true,
+        daysTracked: 0,
+      }
+    }
+
+    const firstWorkoutMs = Math.min(
+      ...myWorkouts.map((w) => new Date(w.date + 'T12:00:00').getTime())
+    )
+    const nowMs = Date.now()
+    const totalDaysTracked = Math.max(
+      1,
+      Math.min(28, Math.floor((nowMs - firstWorkoutMs) / 86400000) + 1)
+    )
+
     const points: { label: string; ratio: number }[] = []
     for (let wIdx = 5; wIdx >= 0; wIdx--) {
       const endDay = wIdx * 7
+      const pointMs = nowMs - endDay * 86400000
+
+      // Semanas anteriores al primer registro en la app -> base neutra 1.00
+      if (pointMs < firstWorkoutMs) {
+        points.push({
+          label: wIdx === 0 ? 'Hoy' : `-${wIdx}s`,
+          ratio: 1.0,
+        })
+        continue
+      }
+
       const acuteStart = endDay + 7
       const chronicStart = endDay + 28
 
       const acuteLoad = myWorkouts
         .filter((w) => {
-          const age = (Date.now() - new Date(w.date + 'T12:00:00').getTime()) / 86400000
+          const age = (nowMs - new Date(w.date + 'T12:00:00').getTime()) / 86400000
           return age >= endDay && age < acuteStart
         })
         .reduce((s, w) => s + w.kcal, 0)
 
       const chronicTotal = myWorkouts
         .filter((w) => {
-          const age = (Date.now() - new Date(w.date + 'T12:00:00').getTime()) / 86400000
+          const age = (nowMs - new Date(w.date + 'T12:00:00').getTime()) / 86400000
           return age >= endDay && age < chronicStart
         })
         .reduce((s, w) => s + w.kcal, 0)
 
-      const chronicWeeklyAvg = chronicTotal / 4
+      // Semanas reales transcurridas desde el primer entreno (entre 1 y 4 semanas)
+      const daysSinceFirstAtPoint = Math.max(
+        1,
+        Math.min(28, Math.floor((pointMs - firstWorkoutMs) / 86400000) + 1)
+      )
+      const effectiveWeeks = Math.max(1, daysSinceFirstAtPoint / 7)
+      const chronicWeeklyAvg = chronicTotal / effectiveWeeks
+
       const ratio = chronicWeeklyAvg > 0 ? +(acuteLoad / chronicWeeklyAvg).toFixed(2) : 1.0
       points.push({
         label: wIdx === 0 ? 'Hoy' : `-${wIdx}s`,
         ratio: Math.min(2.0, Math.max(0.2, ratio)),
       })
     }
+
     const currentRatio = points[points.length - 1]?.ratio ?? 1.0
-    return { points, currentRatio }
+    return {
+      points,
+      currentRatio,
+      isCalibrating: totalDaysTracked < 28,
+      daysTracked: totalDaysTracked,
+    }
   }, [myWorkouts])
 
   // ---------------------------------------------------------------------------
@@ -666,25 +711,35 @@ export function AnalyticsPage() {
                 fontWeight: 800,
                 padding: '4px 10px',
                 borderRadius: 99,
-                background:
-                  acwrData.currentRatio > 1.3
+                background: acwrData.isCalibrating
+                  ? 'rgba(249,115,22,0.15)'
+                  : acwrData.currentRatio > 1.3
                     ? 'rgba(239,68,68,0.15)'
                     : acwrData.currentRatio < 0.8
                       ? 'rgba(234,179,8,0.15)'
                       : 'rgba(34,197,94,0.15)',
-                color:
-                  acwrData.currentRatio > 1.3
+                color: acwrData.isCalibrating
+                  ? '#fb923c'
+                  : acwrData.currentRatio > 1.3
                     ? '#f87171'
                     : acwrData.currentRatio < 0.8
                       ? '#facc15'
                       : '#4ade80',
               }}
             >
-              Ratio: {acwrData.currentRatio.toFixed(2)}
+              {acwrData.isCalibrating
+                ? `Calibrando (${acwrData.daysTracked}/28d) · ${acwrData.currentRatio.toFixed(2)}`
+                : `Ratio: ${acwrData.currentRatio.toFixed(2)}`}
             </span>
           </div>
           <p style={{ fontSize: '0.8rem', color: 'var(--muted)', marginBottom: 12 }}>
-            Carga Aguda (7d) vs. Crónica (28d). Zona óptima: <strong>0.80 – 1.30</strong>.
+            {acwrData.isCalibrating ? (
+              `Recopilando base histórica (${acwrData.daysTracked} de 28 días). Zona óptima: 0.80 – 1.30.`
+            ) : (
+              <>
+                Carga Aguda (7d) vs. Crónica (28d). Zona óptima: <strong>0.80 – 1.30</strong>.
+              </>
+            )}
           </p>
 
           <div style={{ background: 'var(--bg)', padding: 12, borderRadius: 12, border: '1px solid var(--border)' }}>
