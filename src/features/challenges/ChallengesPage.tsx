@@ -1,8 +1,16 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { supabase } from '@/data/supabase'
 import { useAuthStore } from '@/features/auth/useAuthStore'
 import { useWorkoutStore } from '@/features/workout-log/useWorkoutStore'
 import type { Challenge, ChallengeMetric, ChallengeType } from '@/domain/types'
+
+function getMondayOfDate(dateStr: string): string {
+  const d = new Date(`${dateStr}T12:00:00`)
+  const day = d.getDay()
+  const diff = day === 0 ? -6 : 1 - day
+  d.setDate(d.getDate() + diff)
+  return d.toISOString().split('T')[0]
+}
 
 export function ChallengesPage() {
   const { user } = useAuthStore()
@@ -16,7 +24,7 @@ export function ChallengesPage() {
   const [title, setTitle] = useState('')
   const [type, setType] = useState<ChallengeType>('individual_weekly')
   const [metric, setMetric] = useState<ChallengeMetric>('sessions')
-  const [target, setTarget] = useState('3')
+  const [target, setTarget] = useState('2')
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
@@ -50,7 +58,7 @@ export function ChallengesPage() {
     setTitle('')
     setType('individual_weekly')
     setMetric('sessions')
-    setTarget('3')
+    setTarget('2')
     setModalOpen(true)
   }
 
@@ -94,20 +102,115 @@ export function ChallengesPage() {
     setChallenges((prev) => prev.filter((c) => c.id !== id))
   }
 
-  const myWorkouts = workouts.filter((w) => w.userId === user?.id)
-
-  // Para retos individuales semanales contamos los últimos 7 días
-  const sevenDaysAgo = new Date()
-  sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7)
-  const myWeeklyWorkouts = myWorkouts.filter(
-    (w) => new Date(w.date + 'T12:00:00') >= sevenDaysAgo
+  const myWorkouts = useMemo(
+    () => workouts.filter((w) => w.userId === user?.id),
+    [workouts, user?.id]
   )
+
+  const todayIso = new Date().toISOString().split('T')[0]
+  const currentMondayIso = getMondayOfDate(todayIso)
+  const currentMonthPrefix = todayIso.slice(0, 7)
+
+  const summaryStats = useMemo(() => {
+    let weeklySessions = 0
+    let monthlyRunKm = 0
+    let totalRunKm = 0
+    let monthlyRunCount = 0
+
+    const activeWeeks = new Set<string>()
+
+    for (const w of myWorkouts) {
+      const monday = getMondayOfDate(w.date)
+      activeWeeks.add(monday)
+
+      if (w.date >= currentMondayIso) {
+        weeklySessions += 1
+      }
+
+      const runKm = w.runningData?.distanceKm || 0
+      if (runKm > 0) {
+        totalRunKm += runKm
+        if (w.date.startsWith(currentMonthPrefix)) {
+          monthlyRunKm += runKm
+          monthlyRunCount += 1
+        }
+      }
+    }
+
+    let consecutiveWeeks = 0
+    const checkDate = new Date(`${currentMondayIso}T12:00:00`)
+    if (!activeWeeks.has(currentMondayIso)) {
+      checkDate.setDate(checkDate.getDate() - 7)
+    }
+    while (activeWeeks.has(checkDate.toISOString().split('T')[0])) {
+      consecutiveWeeks += 1
+      checkDate.setDate(checkDate.getDate() - 7)
+    }
+
+    return {
+      weeklySessions,
+      totalSessions: myWorkouts.length,
+      monthlyRunKm: +monthlyRunKm.toFixed(1),
+      totalRunKm: +totalRunKm.toFixed(1),
+      monthlyRunCount,
+      consecutiveWeeks,
+    }
+  }, [myWorkouts, currentMondayIso, currentMonthPrefix])
+
+  const myWeeklyWorkouts = myWorkouts.filter((w) => w.date >= currentMondayIso)
 
   return (
     <div>
+      {/* RESUMEN ABIERTO DE CONSTANCIA REAL (SIN NIVELES NI TOPES) */}
+      <div className="card" style={{ marginBottom: 18 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 14 }}>
+          <h2 style={{ margin: 0 }}>📈 Tu Constancia Real</h2>
+          <span className="brand-pill">SIN LÍMITES · A TU RITMO</span>
+        </div>
+
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))',
+            gap: 10,
+          }}
+        >
+          <div className="equiv-box">
+            <div className="equiv-val" style={{ color: 'var(--accent)' }}>
+              {summaryStats.weeklySessions}
+            </div>
+            <div className="equiv-lbl">⚡ Sesiones esta semana</div>
+            <div style={{ fontSize: '0.72rem', color: 'var(--muted)', marginTop: 4 }}>
+              Total histórico: {summaryStats.totalSessions} entrenos
+            </div>
+          </div>
+
+          <div className="equiv-box">
+            <div className="equiv-val" style={{ color: '#2563eb' }}>
+              {summaryStats.monthlyRunKm} km
+            </div>
+            <div className="equiv-lbl">🏃 Corridos este mes</div>
+            <div style={{ fontSize: '0.72rem', color: 'var(--muted)', marginTop: 4 }}>
+              {summaryStats.monthlyRunCount} salidas · Total: {summaryStats.totalRunKm} km
+            </div>
+          </div>
+
+          <div className="equiv-box">
+            <div className="equiv-val" style={{ color: 'var(--green)' }}>
+              {summaryStats.consecutiveWeeks} {summaryStats.consecutiveWeeks === 1 ? 'sem.' : 'sems.'}
+            </div>
+            <div className="equiv-lbl">📅 Semanas activas seguidas</div>
+            <div style={{ fontSize: '0.72rem', color: 'var(--muted)', marginTop: 4 }}>
+              Sin penalizar días de descanso
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* RETOS PERSONALIZADOS */}
       <div className="card">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 16 }}>
-          <h2>🏆 Retos del Grupo y Objetivos Semanales</h2>
+          <h2>🏆 Retos Personales y del Grupo</h2>
           <button type="button" className="btn-primary" onClick={openNewModal}>
             + Crear Reto Propio
           </button>
@@ -116,8 +219,8 @@ export function ChallengesPage() {
         {loading ? (
           <div style={{ color: 'var(--muted)', padding: 20 }}>Cargando retos...</div>
         ) : challenges.length === 0 ? (
-          <div style={{ color: 'var(--muted)', padding: '32px 12px', textAlign: 'center', fontSize: '0.9rem' }}>
-            Aún no hay retos creados. Pulsa <strong>+ Crear Reto Propio</strong> para lanzar un objetivo semanal o un reto de hamburguesas/cervezas con el grupo.
+          <div style={{ color: 'var(--muted)', padding: '28px 12px', textAlign: 'center', fontSize: '0.9rem' }}>
+            Si quieres marcarte algún reto puntual, pulsa <strong>+ Crear Reto Propio</strong> (por ejemplo: 2 sesiones esta semana o hamburguesas/cervezas con el grupo).
           </div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -253,14 +356,14 @@ export function ChallengesPage() {
             <input
               type="text"
               required
-              placeholder="Ej: Mínimo 3 entrenos a la semana"
+              placeholder="Ej: 2 sesiones esta semana"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
             />
 
             <label>Tipo de reto</label>
             <select value={type} onChange={(e) => setType(e.target.value as ChallengeType)}>
-              <option value="individual_weekly">Mínimo individual cada semana</option>
+              <option value="individual_weekly">Individual semanal (lunes a domingo)</option>
               <option value="group_coop">Meta cooperativa entre todo el grupo</option>
             </select>
 

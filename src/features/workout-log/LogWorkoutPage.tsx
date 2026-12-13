@@ -12,8 +12,7 @@ import {
   parseWorkoutText,
   type StructuredExerciseItem,
 } from '@/domain/workoutCalculator'
-import { calculateWorkoutXp, computeGamificationStats } from '@/domain/gamification'
-import { computeAchievements, detectNewPersonalRecords } from '@/domain/achievements'
+import { detectNewPersonalRecords } from '@/domain/achievements'
 import type { MuscleIntensity, MuscleKey, WorkoutSession } from '@/domain/types'
 import { BodyHeatmapSvg } from '@/components/charts/BodyHeatmapSvg'
 import { launchCelebrationConfetti } from '@/components/gamification/confetti'
@@ -521,9 +520,6 @@ export function LogWorkoutPage() {
   const effectiveCardioPace =
     cardioPaceOrTime.trim() || cardioSession.detectedPaceOrTime || ''
 
-  const rpgStats = computeGamificationStats(myWorkouts)
-  const achievements = computeAchievements(myWorkouts, rpgStats.streakDays)
-
   const {
     isSupported,
     isListening,
@@ -692,9 +688,6 @@ export function LogWorkoutPage() {
     setLastAiExercises(null)
 
     try {
-      const prevLevel = rpgStats.level
-      const prevUnlockedIds = new Set(achievements.filter((a) => a.unlocked).map((a) => a.id))
-
       const { enrichedText, finalWeights, finalRepsMap, newMaxRecords, progressiveTonnage } =
         buildEnrichedWorkoutData(trimmed)
 
@@ -833,19 +826,10 @@ export function LogWorkoutPage() {
         console.warn('No se pudieron actualizar RMs/PRs en catálogo:', rmErr)
       }
 
-      const allMyUpdated = [saved, ...myWorkouts]
-      const gainedXp = calculateWorkoutXp(saved)
-      const updatedStats = computeGamificationStats(allMyUpdated)
-      const updatedAchievements = computeAchievements(allMyUpdated, updatedStats.streakDays)
-
-      const newlyUnlocked = updatedAchievements.filter((a) => a.unlocked && !prevUnlockedIds.has(a.id))
       const newPrs = detectNewPersonalRecords(saved, myWorkouts)
-      const leveledUp = updatedStats.level > prevLevel
 
       if (
-        leveledUp ||
         newPrs.length > 0 ||
-        newlyUnlocked.length > 0 ||
         newMaxRecords.length > 0 ||
         syncedCatalogRms.length > 0 ||
         syncedRunningPrs.length > 0
@@ -854,14 +838,10 @@ export function LogWorkoutPage() {
       }
 
       const extras: string[] = []
-      if (leveledUp) extras.push(`🎉 ¡NIVEL ${updatedStats.level} (${updatedStats.rank.title})!`)
       if (syncedRunningPrs.length > 0) extras.push(`🏃 ${syncedRunningPrs.join(' · ')}`)
       if (syncedCatalogRms.length > 0) extras.push(`📚 ${syncedCatalogRms.join(' · ')}`)
       else if (newMaxRecords.length > 0) extras.push(`💪 ${newMaxRecords.join(' · ')}`)
       if (newPrs.length > 0) extras.push(`🏆 ${newPrs.join(' · ')}`)
-      if (newlyUnlocked.length > 0) {
-        extras.push(`🏅 Medalla: ${newlyUnlocked.map((b) => `${b.icon} ${b.title}`).join(', ')}`)
-      }
 
       setRawText('')
       setCustomWeights({})
@@ -871,7 +851,7 @@ export function LogWorkoutPage() {
       setShowManualTuning(false)
 
       const compactBanner = [
-        `✅ Guardado: +${gainedXp} XP · ${saved.kcal} kcal` +
+        `✅ Guardado: ${saved.kcal} kcal` +
           (saved.runningData ? ` · ${saved.runningData.distanceKm} km (${saved.runningData.paceFormatted})` : '') +
           (saved.tonnage > 0 ? ` · ${saved.tonnage.toLocaleString('es-ES')} kg` : ''),
         ...extras,

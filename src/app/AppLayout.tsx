@@ -4,7 +4,6 @@ import { supabase } from '@/data/supabase'
 import { useAuthStore } from '@/features/auth/useAuthStore'
 import { useWorkoutStore } from '@/features/workout-log/useWorkoutStore'
 import { useExercisesStore } from '@/features/exercises/useExercisesStore'
-import { computeGamificationStats } from '@/domain/gamification'
 import { Footer } from '@/components/layout/Footer'
 
 const NAV_ITEMS = [
@@ -19,7 +18,7 @@ const NAV_ITEMS = [
 
 export function AppLayout() {
   const { user, profile } = useAuthStore()
-  const { workouts, fetchWorkouts } = useWorkoutStore()
+  const { fetchWorkouts } = useWorkoutStore()
   const { fetchCatalogAndRms } = useExercisesStore()
 
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
@@ -47,12 +46,6 @@ export function AppLayout() {
     await supabase.auth.signOut()
   }
 
-  const myWorkouts = workouts.filter((w) => w.userId === user?.id)
-  const totalKcal = myWorkouts.reduce((sum, w) => sum + w.kcal, 0)
-  const totalBurgers = myWorkouts.reduce((sum, w) => sum + w.burgers, 0)
-  const totalBeers = myWorkouts.reduce((sum, w) => sum + w.beers, 0)
-  const rpgStats = computeGamificationStats(myWorkouts)
-
   const avatarSrc =
     profile?.avatarUrl ||
     `https://ui-avatars.com/api/?name=${encodeURIComponent(profile?.fullName || 'Atleta')}&background=f97316&color=fff&bold=true`
@@ -66,21 +59,6 @@ export function AppLayout() {
               PRO <span>18</span>
             </Link>
             <span className="brand-pill">HYROX & WOD</span>
-          </div>
-
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <span
-              className="stat-pill"
-              style={{ borderColor: rpgStats.rank.color }}
-            >
-              {rpgStats.rank.icon} Nvl {rpgStats.level} · {rpgStats.rank.title}
-            </span>
-            {rpgStats.streakDays > 0 && (
-              <span className="stat-pill">🔥 {rpgStats.streakDays}d</span>
-            )}
-            <span className="stat-pill">🔥 {totalKcal.toLocaleString('es-ES')} kcal</span>
-            <span className="stat-pill">🍔 {totalBurgers.toFixed(1)}</span>
-            <span className="stat-pill">🍺 {totalBeers.toFixed(1)}</span>
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
