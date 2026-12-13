@@ -457,7 +457,7 @@ export function LogWorkoutPage() {
   const [lastAiExercises, setLastAiExercises] = useState<StructuredExerciseItem[] | null>(null)
   const [lastSavedSession, setLastSavedSession] = useState<WorkoutSession | null>(null)
 
-  const [showManualTuning, setShowManualTuning] = useState(false)
+  const [showManualTuning, setShowManualTuning] = useState(true)
   const [customWeights, setCustomWeights] = useState<Record<string, string>>({})
   const [customReps, setCustomReps] = useState<Record<string, string>>({})
   const [progressiveSets, setProgressiveSets] = useState<Record<string, ProgressiveSetRow[]>>({})
@@ -848,7 +848,7 @@ export function LogWorkoutPage() {
       setCustomReps({})
       setProgressiveSets({})
       setCardioPaceOrTime('')
-      setShowManualTuning(false)
+      setShowManualTuning(true)
 
       const compactBanner = [
         `✅ Guardado: ${saved.kcal} kcal` +
@@ -1086,7 +1086,7 @@ export function LogWorkoutPage() {
             onChange={(e) => setRawText(e.target.value)}
           />
 
-          {/* AJUSTE MANUAL OPCIONAL Y PLEGADO POR DEFECTO */}
+          {/* AJUSTE DE PESOS Y SERIES DESPLEGADO AUTOMÁTICAMENTE */}
           {hasPendingQuestions && (
             <div style={{ marginTop: 6, marginBottom: 12 }}>
               <button
