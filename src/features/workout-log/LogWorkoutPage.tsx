@@ -13,7 +13,7 @@ import {
   type StructuredExerciseItem,
 } from '@/domain/workoutCalculator'
 import { detectNewPersonalRecords } from '@/domain/achievements'
-import type { MuscleIntensity, MuscleKey, WorkoutSession } from '@/domain/types'
+import type { EffortLevel, MuscleIntensity, MuscleKey, WorkoutSession } from '@/domain/types'
 import { BodyHeatmapSvg } from '@/components/charts/BodyHeatmapSvg'
 import { launchCelebrationConfetti } from '@/components/gamification/confetti'
 
@@ -38,6 +38,50 @@ interface ProgressiveSetRow {
   reps: string
   kg: string
 }
+
+interface EffortOption {
+  id: EffortLevel
+  emoji: string
+  label: string
+  rpe: number
+  hint: string
+  activeColor: string
+}
+
+const EFFORT_OPTIONS: EffortOption[] = [
+  {
+    id: 'comodo',
+    emoji: '🟢',
+    label: 'Cómodo',
+    rpe: 6,
+    hint: 'RPE 6 · Buen margen',
+    activeColor: '#16a34a',
+  },
+  {
+    id: 'exigente',
+    emoji: '🟡',
+    label: 'Exigente',
+    rpe: 7.5,
+    hint: 'RPE 7-8 · Ritmo sólido',
+    activeColor: '#d97706',
+  },
+  {
+    id: 'duro',
+    emoji: '🟠',
+    label: 'Duro',
+    rpe: 9,
+    hint: 'RPE 9 · Alta fatiga',
+    activeColor: '#ea580c',
+  },
+  {
+    id: 'limite',
+    emoji: '🔴',
+    label: 'Al límite',
+    rpe: 10,
+    hint: 'RPE 10 · Esfuerzo máximo',
+    activeColor: '#dc2626',
+  },
+]
 
 const BASE_WEIGHTED_EXERCISES: WeightedExerciseRule[] = [
   {
@@ -103,6 +147,35 @@ const BASE_WEIGHTED_EXERCISES: WeightedExerciseRule[] = [
 const PACE_PRESETS = ['3:30/km', '4:00/km', '4:30/km', '5:00/km', '5:30/km', '6:00/km']
 const COACH_FEEDBACK_STORAGE_KEY = 'wod_ai_feedback_v1'
 const AI_EXERCISES_STORAGE_KEY = 'wod_ai_exercises_v1'
+const WORKOUT_EFFORT_STORAGE_KEY = 'wod_effort_v1'
+
+interface StoredEffortData {
+  effortLevel: EffortLevel
+  rpe: number
+}
+
+function getStoredEffort(workoutId?: string): StoredEffortData | null {
+  if (!workoutId) return null
+  try {
+    const raw = localStorage.getItem(WORKOUT_EFFORT_STORAGE_KEY)
+    if (!raw) return null
+    const map = JSON.parse(raw) as Record<string, StoredEffortData>
+    return map[workoutId] || null
+  } catch {
+    return null
+  }
+}
+
+function saveStoredEffort(workoutId: string, data: StoredEffortData) {
+  try {
+    const raw = localStorage.getItem(WORKOUT_EFFORT_STORAGE_KEY)
+    const map = raw ? (JSON.parse(raw) as Record<string, StoredEffortData>) : {}
+    map[workoutId] = data
+    localStorage.setItem(WORKOUT_EFFORT_STORAGE_KEY, JSON.stringify(map))
+  } catch {
+    // ignorar errores de cuota
+  }
+}
 
 function getStoredAiFeedback(workoutId?: string): string | null {
   if (!workoutId) return null
@@ -151,6 +224,44 @@ function saveStoredAiExercises(workoutId: string, items: StructuredExerciseItem[
   }
 }
 
+function compressBoardImage(file: File): Promise<{ base64: string; mimeType: string }> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => {
+      const img = new Image()
+      img.onload = () => {
+        const maxDim = 1600
+        let { width, height } = img
+        if (width > maxDim || height > maxDim) {
+          if (width > height) {
+            height = Math.round((height * maxDim) / width)
+            width = maxDim
+          } else {
+            width = Math.round((width * maxDim) / height)
+            height = maxDim
+          }
+        }
+        const canvas = document.createElement('canvas')
+        canvas.width = width
+        canvas.height = height
+        const ctx = canvas.getContext('2d')
+        if (!ctx) {
+          reject(new Error('No se pudo procesar la imagen'))
+          return
+        }
+        ctx.drawImage(img, 0, 0, width, height)
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.85)
+        const base64 = dataUrl.split(',')[1] || ''
+        resolve({ base64, mimeType: 'image/jpeg' })
+      }
+      img.onerror = () => reject(new Error('Archivo de imagen no válido'))
+      img.src = String(reader.result)
+    }
+    reader.onerror = () => reject(new Error('No se pudo leer la foto'))
+    reader.readAsDataURL(file)
+  })
+}
+
 function getIsoDaysAgo(days: number): string {
   const d = new Date()
   d.setDate(d.getDate() - days)
@@ -168,7 +279,11 @@ function formatSignedKg(kg: number, isBodyweightLoad?: boolean): string {
   return `+${kg} kg`
 }
 
-function buildCoachFeedback(session: WorkoutSession, aiAdvice?: string | null): string {
+function buildCoachFeedback(
+  session: WorkoutSession,
+  aiAdvice?: string | null,
+  effortData?: StoredEffortData | null
+): string {
   const persisted = aiAdvice?.trim() || getStoredAiFeedback(session.id)
   if (persisted && persisted.length > 15) {
     return persisted
@@ -180,6 +295,13 @@ function buildCoachFeedback(session: WorkoutSession, aiAdvice?: string | null): 
     (session.tonnage || 0) > 0 ||
     (session.modalities?.W || 0) > 0 ||
     (session.modalities?.G || 0) > 0
+
+  const effortSuffix =
+    effortData?.effortLevel === 'comodo'
+      ? ' Como la sensación fue cómoda, en la próxima sesión puedes subir un punto la carga o el ritmo.'
+      : effortData?.effortLevel === 'duro' || effortData?.effortLevel === 'limite'
+        ? ' Al haber sido un esfuerzo muy exigente, prioriza descanso activo, sueño e hidratación las próximas 24 h.'
+        : ''
 
   if (session.runningData && session.runningData.distanceKm > 0 && !hasStrengthOrWod) {
     const rd = session.runningData
@@ -197,7 +319,7 @@ function buildCoachFeedback(session: WorkoutSession, aiAdvice?: string | null): 
         ? 'Buen estímulo cardiovascular y neuromuscular: mañana prioriza un rodaje regenerativo o movilidad de tobillo y cadera.'
         : 'Mantén esta constancia semanal para construir base aeróbica sin sobrecargar tendones.'
 
-    return `${focus} ${caution}`
+    return `${focus} ${caution}${effortSuffix}`
   }
 
   const topExercises = structured
@@ -230,7 +352,7 @@ function buildCoachFeedback(session: WorkoutSession, aiAdvice?: string | null): 
     parts.push('Prioriza proteína e hidratos en las próximas horas para consolidar la recuperación.')
   }
 
-  return parts.join(' ')
+  return `${parts.join(' ')}${effortSuffix}`
 }
 
 function detectWeightedExercises(text: string, rules: WeightedExerciseRule[]): DetectedWeightedExercise[] {
@@ -448,9 +570,12 @@ export function LogWorkoutPage() {
   const { exercises: catalogExercises, userRms, syncWeightsToRms, syncRunningPrs } = useExercisesStore()
 
   const summaryCardRef = useRef<HTMLDivElement | null>(null)
+  const boardFileInputRef = useRef<HTMLInputElement | null>(null)
 
   const [date, setDate] = useState(getIsoDaysAgo(0))
   const [rawText, setRawText] = useState('')
+  const [effortLevel, setEffortLevel] = useState<EffortLevel | null>('exigente')
+  const [scanningBoard, setScanningBoard] = useState(false)
   const [saving, setSaving] = useState(false)
   const [toastMsg, setToastMsg] = useState<string | null>(null)
   const [lastAiAdvice, setLastAiAdvice] = useState<string | null>(null)
@@ -539,6 +664,47 @@ export function LogWorkoutPage() {
 
   function showBanner(msg: string) {
     setToastMsg(msg)
+  }
+
+  async function handleBoardPhotoChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+
+    if (isListening) stopListening()
+    setScanningBoard(true)
+    showBanner('📷 Leyendo pizarra con IA...')
+
+    try {
+      const { base64, mimeType } = await compressBoardImage(file)
+      const { data, error } = await supabase.functions.invoke('analyze-workout', {
+        body: {
+          mode: 'transcribe-board',
+          imageBase64: base64,
+          mimeType,
+        },
+      })
+
+      if (error || data?.error) {
+        throw new Error(data?.error || error?.message || 'No se pudo leer la pizarra')
+      }
+
+      const transcribed = String(data?.transcribedText || '').trim()
+      if (!transcribed) {
+        throw new Error('No se detectó texto de entrenamiento en la imagen')
+      }
+
+      setRawText((prev) => {
+        const base = prev.trim()
+        return base ? `${base}\n${transcribed}` : transcribed
+      })
+      setShowManualTuning(true)
+      showBanner('✅ Pizarra transcrita. Revisa los pesos detectados o pulsa Guardar.')
+    } catch (err) {
+      showBanner(`⚠️ ${err instanceof Error ? err.message : 'Error al procesar la foto de la pizarra'}`)
+    } finally {
+      setScanningBoard(false)
+    }
   }
 
   function handleSelectExerciseWeight(rule: DetectedWeightedExercise, value: string) {
@@ -673,7 +839,7 @@ export function LogWorkoutPage() {
 
     const trimmed = rawText.trim()
     if (!trimmed) {
-      showBanner('⚠️ Escribe o dicta primero el entrenamiento de hoy.')
+      showBanner('⚠️ Escribe, dicta o escanea la pizarra del entrenamiento de hoy.')
       window.scrollTo({ top: 0, behavior: 'smooth' })
       return
     }
@@ -686,6 +852,10 @@ export function LogWorkoutPage() {
     setSaving(true)
     setLastAiAdvice(null)
     setLastAiExercises(null)
+
+    const selectedEffortObj = effortLevel
+      ? EFFORT_OPTIONS.find((opt) => opt.id === effortLevel) ?? null
+      : null
 
     try {
       const { enrichedText, finalWeights, finalRepsMap, newMaxRecords, progressiveTonnage } =
@@ -733,6 +903,9 @@ export function LogWorkoutPage() {
             runningData: localMetrics.runningData,
             weightKg: profile?.weightKg ?? 75,
             profile,
+            effortLevel: selectedEffortObj?.id ?? null,
+            effortLabel: selectedEffortObj?.label ?? null,
+            rpe: selectedEffortObj?.rpe ?? null,
           },
         })
 
@@ -805,13 +978,28 @@ export function LogWorkoutPage() {
       }
 
       const saved = await addWorkout(user.id, profile?.fullName || 'Atleta', metrics)
-      const coachAdvice = buildCoachFeedback(saved, aiFeedbackText)
+
+      const effortToStore: StoredEffortData | null = selectedEffortObj
+        ? { effortLevel: selectedEffortObj.id, rpe: selectedEffortObj.rpe }
+        : null
+
+      if (effortToStore) {
+        saveStoredEffort(saved.id, effortToStore)
+      }
+
+      const savedWithEffort: WorkoutSession = {
+        ...saved,
+        effortLevel: effortToStore?.effortLevel ?? null,
+        rpe: effortToStore?.rpe ?? null,
+      }
+
+      const coachAdvice = buildCoachFeedback(savedWithEffort, aiFeedbackText, effortToStore)
       saveStoredAiFeedback(saved.id, coachAdvice)
       if (aiParsedExercises) {
         saveStoredAiExercises(saved.id, aiParsedExercises)
         setLastAiExercises(aiParsedExercises)
       }
-      setLastSavedSession(saved)
+      setLastSavedSession(savedWithEffort)
       setLastAiAdvice(coachAdvice)
 
       let syncedCatalogRms: string[] = []
@@ -848,12 +1036,14 @@ export function LogWorkoutPage() {
       setCustomReps({})
       setProgressiveSets({})
       setCardioPaceOrTime('')
+      setEffortLevel('exigente')
       setShowManualTuning(true)
 
       const compactBanner = [
         `✅ Guardado: ${saved.kcal} kcal` +
           (saved.runningData ? ` · ${saved.runningData.distanceKm} km (${saved.runningData.paceFormatted})` : '') +
-          (saved.tonnage > 0 ? ` · ${saved.tonnage.toLocaleString('es-ES')} kg` : ''),
+          (saved.tonnage > 0 ? ` · ${saved.tonnage.toLocaleString('es-ES')} kg` : '') +
+          (selectedEffortObj ? ` · ${selectedEffortObj.emoji} ${selectedEffortObj.label}` : ''),
         ...extras,
         aiFallbackNotice,
       ]
@@ -891,6 +1081,16 @@ export function LogWorkoutPage() {
 
   const displayedWorkout = selectedWorkout ?? lastSavedSession
 
+  const displayedEffortOption = useMemo(() => {
+    if (!displayedWorkout) return null
+    const stored =
+      displayedWorkout.effortLevel
+        ? { effortLevel: displayedWorkout.effortLevel, rpe: displayedWorkout.rpe ?? 7.5 }
+        : getStoredEffort(displayedWorkout.id)
+    if (!stored) return null
+    return EFFORT_OPTIONS.find((opt) => opt.id === stored.effortLevel) ?? null
+  }, [displayedWorkout])
+
   const sortedMuscles = displayedWorkout
     ? (Object.entries(displayedWorkout.muscles) as [MuscleKey, MuscleIntensity][])
         .filter(([, lvl]) => lvl > 0)
@@ -904,7 +1104,10 @@ export function LogWorkoutPage() {
   const activeCoachFeedback = displayedWorkout
     ? buildCoachFeedback(
         displayedWorkout,
-        displayedWorkout.id === lastSavedSession?.id ? lastAiAdvice : null
+        displayedWorkout.id === lastSavedSession?.id ? lastAiAdvice : null,
+        displayedEffortOption
+          ? { effortLevel: displayedEffortOption.id, rpe: displayedEffortOption.rpe }
+          : null
       )
     : null
 
@@ -1007,27 +1210,65 @@ export function LogWorkoutPage() {
             </button>
           </div>
 
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6, gap: 8 }}>
-            <label style={{ marginBottom: 0 }}>Dicta o escribe tu entreno libremente</label>
-            <button
-              type="button"
-              onClick={toggleListening}
-              style={{
-                background: isListening ? '#ef4444' : 'rgba(249,115,22,0.16)',
-                border: `1px solid ${isListening ? '#f87171' : 'var(--accent)'}`,
-                color: isListening ? '#fff' : 'var(--accent)',
-                padding: '6px 12px',
-                borderRadius: 99,
-                fontSize: '0.8rem',
-                fontWeight: 800,
-                cursor: 'pointer',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 6,
-              }}
-            >
-              {isListening ? '⏹️ Detener voz' : '🎙️ Dictar entreno'}
-            </button>
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              marginBottom: 6,
+              gap: 8,
+              flexWrap: 'wrap',
+            }}
+          >
+            <label style={{ marginBottom: 0 }}>Dicta, escribe o fotografía la pizarra</label>
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <input
+                ref={boardFileInputRef}
+                type="file"
+                accept="image/*"
+                onChange={handleBoardPhotoChange}
+                style={{ display: 'none' }}
+              />
+              <button
+                type="button"
+                onClick={() => boardFileInputRef.current?.click()}
+                disabled={scanningBoard}
+                style={{
+                  background: 'rgba(59,130,246,0.12)',
+                  border: '1px solid rgba(59,130,246,0.45)',
+                  color: '#2563eb',
+                  padding: '6px 12px',
+                  borderRadius: 99,
+                  fontSize: '0.8rem',
+                  fontWeight: 800,
+                  cursor: scanningBoard ? 'wait' : 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                }}
+              >
+                {scanningBoard ? '⏳ Leyendo...' : '📷 Foto pizarra'}
+              </button>
+              <button
+                type="button"
+                onClick={toggleListening}
+                style={{
+                  background: isListening ? '#ef4444' : 'rgba(249,115,22,0.16)',
+                  border: `1px solid ${isListening ? '#f87171' : 'var(--accent)'}`,
+                  color: isListening ? '#fff' : 'var(--accent)',
+                  padding: '6px 12px',
+                  borderRadius: 99,
+                  fontSize: '0.8rem',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                }}
+              >
+                {isListening ? '⏹️ Detener voz' : '🎙️ Dictar entreno'}
+              </button>
+            </div>
           </div>
 
           {!isSupported && (
@@ -1081,10 +1322,60 @@ export function LogWorkoutPage() {
 
           <textarea
             rows={5}
-            placeholder="Dicta o escribe tal cual como entrenas (ej: dominadas con goma de 15 kg 4x6, peso muerto 2 series con 50 kg y otra con 60 kg, 8 km running a 4:45/km...)..."
+            placeholder="Dicta, escribe o sube una foto de la pizarra del box (ej: dominadas con goma de 15 kg 4x6, peso muerto 2 series con 50 kg y otra con 60 kg, 8 km running a 4:45/km...)..."
             value={rawText}
             onChange={(e) => setRawText(e.target.value)}
           />
+
+          {/* SELECTOR RÁPIDO DE SENSACIÓN / ESFUERZO PERCIBIDO (RPE) */}
+          <div style={{ marginTop: 6, marginBottom: 12 }}>
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                marginBottom: 6,
+                gap: 6,
+              }}
+            >
+              <label style={{ marginBottom: 0 }}>Sensación / Esfuerzo percibido</label>
+              {effortLevel && (
+                <span style={{ fontSize: '0.74rem', color: 'var(--muted)', fontWeight: 700 }}>
+                  {EFFORT_OPTIONS.find((o) => o.id === effortLevel)?.hint}
+                </span>
+              )}
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 6 }}>
+              {EFFORT_OPTIONS.map((opt) => {
+                const isSelected = effortLevel === opt.id
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setEffortLevel(isSelected ? null : opt.id)}
+                    style={{
+                      padding: '8px 6px',
+                      borderRadius: 10,
+                      border: isSelected ? `1.5px solid ${opt.activeColor}` : '1px solid var(--border)',
+                      background: isSelected ? `${opt.activeColor}18` : 'var(--surface-2)',
+                      color: isSelected ? opt.activeColor : 'var(--text)',
+                      fontWeight: 800,
+                      fontSize: '0.78rem',
+                      cursor: 'pointer',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      alignItems: 'center',
+                      gap: 2,
+                      transition: 'all 0.15s ease',
+                    }}
+                  >
+                    <span style={{ fontSize: '1rem', lineHeight: 1.1 }}>{opt.emoji}</span>
+                    <span>{opt.label}</span>
+                  </button>
+                )
+              })}
+            </div>
+          </div>
 
           {/* AJUSTE DE PESOS Y SERIES DESPLEGADO AUTOMÁTICAMENTE */}
           {hasPendingQuestions && (
@@ -1353,7 +1644,7 @@ export function LogWorkoutPage() {
             type="button"
             className="btn-primary"
             onClick={handleAnalyzeAndSave}
-            disabled={saving}
+            disabled={saving || scanningBoard}
             style={{ width: '100%' }}
           >
             {saving ? '🤖 IA interpretando y guardando...' : '⚡ Analizar y Guardar Sesión'}
@@ -1373,7 +1664,7 @@ export function LogWorkoutPage() {
 
           {!displayedWorkout ? (
             <div style={{ color: 'var(--muted)', padding: '36px 12px', textAlign: 'center', fontSize: '0.9rem' }}>
-              Dicta o escribe tu carrera, sesión de calistenia o WOD para que la IA calcule calorías según tu perfil ({profile?.weightKg ?? 75} kg), desglose cada ejercicio y genere el mapa muscular.
+              Dicta, escribe o fotografía la pizarra del box para que la IA calcule calorías según tu perfil ({profile?.weightKg ?? 75} kg), desglose cada ejercicio y genere el mapa muscular.
             </div>
           ) : (
             (() => {
@@ -1403,12 +1694,28 @@ export function LogWorkoutPage() {
                       alignItems: 'center',
                       gap: 10,
                       marginBottom: 12,
+                      flexWrap: 'wrap',
                     }}
                   >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                       <span style={{ fontSize: '0.86rem', color: 'var(--accent)', fontWeight: 800 }}>
                         📅 {displayedWorkout.date}
                       </span>
+                      {displayedEffortOption && (
+                        <span
+                          style={{
+                            fontSize: '0.73rem',
+                            fontWeight: 800,
+                            padding: '2px 9px',
+                            borderRadius: 99,
+                            background: `${displayedEffortOption.activeColor}18`,
+                            color: displayedEffortOption.activeColor,
+                            border: `1px solid ${displayedEffortOption.activeColor}45`,
+                          }}
+                        >
+                          {displayedEffortOption.emoji} {displayedEffortOption.label} (RPE {displayedEffortOption.rpe})
+                        </span>
+                      )}
                       {runData && (
                         <span
                           style={{

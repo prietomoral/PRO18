@@ -1,6 +1,7 @@
 export type BiologicalSex = 'male' | 'female' | 'other'
 export type ExperienceLevel = 'beginner' | 'intermediate' | 'rx'
 export type Modality = 'M' | 'W' | 'G' | 'R'
+export type EffortLevel = 'comodo' | 'exigente' | 'duro' | 'limite'
 
 export type ModalityBreakdown = Record<Modality, number>
 
@@ -72,6 +73,8 @@ export interface WorkoutSession {
   beers: number
   muscles: Partial<Record<MuscleKey, MuscleIntensity>>
   runningData?: RunningData | null
+  effortLevel?: EffortLevel | null
+  rpe?: number | null
   createdAt?: string
 }
 
