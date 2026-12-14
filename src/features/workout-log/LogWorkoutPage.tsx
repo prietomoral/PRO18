@@ -49,6 +49,11 @@ interface EffortOption {
   activeColor: string
 }
 
+interface StoredCoachFeedback {
+  text: string
+  source: 'ai' | 'local'
+}
+
 const EFFORT_OPTIONS: EffortOption[] = [
   {
     id: 'comodo',
@@ -146,7 +151,8 @@ const BASE_WEIGHTED_EXERCISES: WeightedExerciseRule[] = [
 ]
 
 const PACE_PRESETS = ['3:30/km', '4:00/km', '4:30/km', '5:00/km', '5:30/km', '6:00/km']
-const COACH_FEEDBACK_STORAGE_KEY = 'wod_ai_feedback_v1'
+const COACH_FEEDBACK_STORAGE_KEY = 'wod_ai_feedback_v2'
+const LEGACY_COACH_FEEDBACK_STORAGE_KEY = 'wod_ai_feedback_v1'
 const AI_EXERCISES_STORAGE_KEY = 'wod_ai_exercises_v1'
 const WORKOUT_EFFORT_STORAGE_KEY = 'wod_effort_v1'
 
@@ -178,22 +184,31 @@ function saveStoredEffort(workoutId: string, data: StoredEffortData) {
   }
 }
 
-function getStoredAiFeedback(workoutId?: string): string | null {
+function getStoredAiFeedback(workoutId?: string): StoredCoachFeedback | null {
   if (!workoutId) return null
   try {
     const raw = localStorage.getItem(COACH_FEEDBACK_STORAGE_KEY)
-    if (!raw) return null
-    const map = JSON.parse(raw) as Record<string, string>
-    return map[workoutId] || null
+    if (raw) {
+      const map = JSON.parse(raw) as Record<string, StoredCoachFeedback>
+      if (map[workoutId]?.text) return map[workoutId]
+    }
+    const legacyRaw = localStorage.getItem(LEGACY_COACH_FEEDBACK_STORAGE_KEY)
+    if (legacyRaw) {
+      const legacyMap = JSON.parse(legacyRaw) as Record<string, string>
+      if (legacyMap[workoutId]) {
+        return { text: legacyMap[workoutId], source: 'ai' }
+      }
+    }
+    return null
   } catch {
     return null
   }
 }
 
-function saveStoredAiFeedback(workoutId: string, feedback: string) {
+function saveStoredAiFeedback(workoutId: string, feedback: StoredCoachFeedback) {
   try {
     const raw = localStorage.getItem(COACH_FEEDBACK_STORAGE_KEY)
-    const map = raw ? (JSON.parse(raw) as Record<string, string>) : {}
+    const map = raw ? (JSON.parse(raw) as Record<string, StoredCoachFeedback>) : {}
     map[workoutId] = feedback
     localStorage.setItem(COACH_FEEDBACK_STORAGE_KEY, JSON.stringify(map))
   } catch {
@@ -345,9 +360,14 @@ function buildCoachFeedback(
   session: WorkoutSession,
   aiAdvice?: string | null,
   effortData?: StoredEffortData | null
-): string {
-  const persisted = aiAdvice?.trim() || getStoredAiFeedback(session.id)
-  if (persisted && persisted.length > 15) {
+): StoredCoachFeedback {
+  const trimmedAi = aiAdvice?.trim()
+  if (trimmedAi && trimmedAi.length > 15) {
+    return { text: trimmedAi, source: 'ai' }
+  }
+
+  const persisted = getStoredAiFeedback(session.id)
+  if (persisted && persisted.text.length > 15) {
     return persisted
   }
 
@@ -381,7 +401,7 @@ function buildCoachFeedback(
         ? 'Buen estímulo cardiovascular y neuromuscular: mañana prioriza un rodaje regenerativo o movilidad de tobillo y cadera.'
         : 'Mantén esta constancia semanal para construir base aeróbica sin sobrecargar tendones.'
 
-    return `${focus} ${caution}${effortSuffix}`
+    return { text: `${focus} ${caution}${effortSuffix}`, source: 'local' }
   }
 
   const topExercises = structured
@@ -414,7 +434,7 @@ function buildCoachFeedback(
     parts.push('Prioriza proteína e hidratos en las próximas horas para consolidar la recuperación.')
   }
 
-  return `${parts.join(' ')}${effortSuffix}`
+  return { text: `${parts.join(' ')}${effortSuffix}`, source: 'local' }
 }
 
 function detectWeightedExercises(text: string, rules: WeightedExerciseRule[]): DetectedWeightedExercise[] {
@@ -634,7 +654,7 @@ export function LogWorkoutPage() {
   const { workouts, selectedWorkout, addWorkout, deleteWorkout } = useWorkoutStore()
   const { exercises: catalogExercises, userRms, syncWeightsToRms, syncRunningPrs } = useExercisesStore()
 
-  const summaryCardRef = useRef<HTMLDivElement | null>(null)
+  const toastBannerRef = useRef<HTMLDivElement | null>(null)
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const streamRef = useRef<MediaStream | null>(null)
 
@@ -1238,7 +1258,7 @@ export function LogWorkoutPage() {
         setLastAiExercises(aiParsedExercises)
       }
       setLastSavedSession(savedWithEffort)
-      setLastAiAdvice(coachAdvice)
+      setLastAiAdvice(coachAdvice.text)
 
       let syncedCatalogRms: string[] = []
       let syncedRunningPrs: string[] = []
@@ -1291,10 +1311,10 @@ export function LogWorkoutPage() {
 
       showBanner(compactBanner)
 
+      // Lleva el foco y la vista arriba del todo donde está el banner "Guardado: ..."
       requestAnimationFrame(() => {
-        setTimeout(() => {
-          summaryCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-        }, 80)
+        window.scrollTo({ top: 0, behavior: 'smooth' })
+        toastBannerRef.current?.focus({ preventScroll: true })
       })
     } catch (err) {
       showBanner(`⚠️ Error al guardar: ${err instanceof Error ? err.message : 'Revisa la conexión con Supabase'}`)
@@ -1313,6 +1333,7 @@ export function LogWorkoutPage() {
         setLastAiExercises(null)
       }
       showBanner('🗑️ Entrenamiento eliminado')
+      window.scrollTo({ top: 0, behavior: 'smooth' })
     } catch (err) {
       showBanner(`⚠️ ${err instanceof Error ? err.message : 'No se pudo borrar'}`)
     }
@@ -1380,12 +1401,16 @@ export function LogWorkoutPage() {
     <div>
       {toastMsg && (
         <div
+          ref={toastBannerRef}
+          tabIndex={-1}
+          role="status"
+          aria-live="polite"
           style={{
             marginBottom: 14,
             padding: '10px 14px',
             borderRadius: 12,
             background: 'var(--surface-2)',
-            border: '1px solid var(--accent)',
+            border: '1.5px solid var(--accent)',
             fontWeight: 700,
             fontSize: '0.86rem',
             lineHeight: 1.4,
@@ -1393,6 +1418,7 @@ export function LogWorkoutPage() {
             justifyContent: 'space-between',
             alignItems: 'center',
             gap: 10,
+            outline: 'none',
           }}
         >
           <span>{toastMsg}</span>
@@ -2032,10 +2058,8 @@ export function LogWorkoutPage() {
 
         {/* COLUMNA DERECHA: RESUMEN JERARQUIZADO */}
         <div
-          ref={summaryCardRef}
           className="card"
           style={{
-            scrollMarginTop: 16,
             border: displayedWorkout ? '1px solid rgba(249, 115, 22, 0.45)' : undefined,
           }}
         >
@@ -2133,10 +2157,50 @@ export function LogWorkoutPage() {
                         lineHeight: 1.45,
                       }}
                     >
-                      <div style={{ fontWeight: 800, color: 'var(--accent)', fontSize: '0.78rem', marginBottom: 4, textTransform: 'uppercase' }}>
-                        🧠 Feedback del Entrenador
+                      <div
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          flexWrap: 'wrap',
+                          gap: 6,
+                          marginBottom: 6,
+                        }}
+                      >
+                        <span
+                          style={{
+                            fontWeight: 800,
+                            color: 'var(--accent)',
+                            fontSize: '0.78rem',
+                            textTransform: 'uppercase',
+                          }}
+                        >
+                          🧠 Feedback del Entrenador
+                        </span>
+                        <span
+                          style={{
+                            fontSize: '0.7rem',
+                            fontWeight: 800,
+                            padding: '2px 8px',
+                            borderRadius: 99,
+                            background:
+                              activeCoachFeedback.source === 'ai'
+                                ? 'rgba(139, 92, 246, 0.16)'
+                                : 'rgba(100, 116, 139, 0.16)',
+                            color:
+                              activeCoachFeedback.source === 'ai' ? '#7c3aed' : 'var(--muted)',
+                            border:
+                              activeCoachFeedback.source === 'ai'
+                                ? '1px solid rgba(139, 92, 246, 0.35)'
+                                : '1px solid var(--border)',
+                          }}
+                        >
+                          {activeCoachFeedback.source === 'ai'
+                            ? '✨ Generado por IA'
+                            : '⚙️ Motor local'}
+                        </span>
                       </div>
-                      <div style={{ color: 'var(--text)' }}>{activeCoachFeedback}</div>
+                      <div style={{ color: 'var(--text)' }}>{activeCoachFeedback.text}</div>
                     </div>
                   )}
 
