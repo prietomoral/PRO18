@@ -30,6 +30,7 @@ interface DetectedWeightedExercise extends WeightedExerciseRule {
   detectedKg: number | null
   detectedSummary: string | null
   detectedReps: number | null
+  detectedBlocks: Array<{ sets: number; reps: number; kg: number }>
 }
 
 interface ProgressiveSetRow {
@@ -265,6 +266,26 @@ function formatSignedKg(kg: number, isBodyweightLoad?: boolean): string {
   return `+${kg} kg`
 }
 
+function parseProgressiveBlocksFromSummary(
+  summary?: string | null
+): Array<{ sets: number; reps: number; kg: number }> {
+  if (!summary || !summary.includes('+')) return []
+  const parts = summary.split(/\s*\+\s*/)
+  const blocks: Array<{ sets: number; reps: number; kg: number }> = []
+
+  for (const part of parts) {
+    const m = part.match(/(\d+)\s*[xX×]\s*(\d+)\s*\(([+-]?\d+(?:[.,]\d+)?)\s*kg\)/i)
+    if (m) {
+      blocks.push({
+        sets: parseInt(m[1], 10),
+        reps: parseInt(m[2], 10),
+        kg: parseFloat(m[3].replace(',', '.')),
+      })
+    }
+  }
+  return blocks.length >= 2 ? blocks : []
+}
+
 function buildCoachFeedback(
   session: WorkoutSession,
   aiAdvice?: string | null,
@@ -389,12 +410,15 @@ function detectWeightedExercises(text: string, rules: WeightedExerciseRule[]): D
         }
       }
 
+      const detectedBlocks = parseProgressiveBlocksFromSummary(structMatch?.summary)
+
       claimedRanges.push([start, end + 12])
       results.push({
         ...rule,
         detectedKg,
         detectedSummary: structMatch?.summary ?? null,
         detectedReps: structMatch && structMatch.totalReps > 0 ? structMatch.totalReps : null,
+        detectedBlocks,
       })
       break
     }
@@ -574,6 +598,7 @@ export function LogWorkoutPage() {
   const [customWeights, setCustomWeights] = useState<Record<string, string>>({})
   const [customReps, setCustomReps] = useState<Record<string, string>>({})
   const [progressiveSets, setProgressiveSets] = useState<Record<string, ProgressiveSetRow[]>>({})
+  const [editedProgressiveKeys, setEditedProgressiveKeys] = useState<Record<string, boolean>>({})
   const [cardioPaceOrTime, setCardioPaceOrTime] = useState('')
 
   const stopCamera = () => {
@@ -648,6 +673,44 @@ export function LogWorkoutPage() {
   const hasPendingQuestions = detectedWeights.length > 0 || cardioSession.detected
   const effectiveCardioPace =
     cardioPaceOrTime.trim() || cardioSession.detectedPaceOrTime || ''
+
+  // Sincroniza automáticamente las cajitas progresivas cuando el texto contiene una progresión de pesos
+  useEffect(() => {
+    setProgressiveSets((prev) => {
+      let changed = false
+      const next = { ...prev }
+
+      for (const item of detectedWeights) {
+        if (editedProgressiveKeys[item.key]) continue
+
+        if (item.detectedBlocks.length >= 2) {
+          const current = next[item.key] ?? []
+          const isSame =
+            current.length === item.detectedBlocks.length &&
+            current.every(
+              (row, idx) =>
+                Number(row.sets) === item.detectedBlocks[idx].sets &&
+                Number(row.reps) === item.detectedBlocks[idx].reps &&
+                Number(row.kg) === item.detectedBlocks[idx].kg
+            )
+          if (!isSame) {
+            next[item.key] = item.detectedBlocks.map((b, idx) => ({
+              id: `auto-${item.key}-${idx}`,
+              sets: String(b.sets),
+              reps: String(b.reps),
+              kg: String(b.kg),
+            }))
+            changed = true
+          }
+        } else if (next[item.key]?.some((r) => r.id.startsWith('auto-'))) {
+          delete next[item.key]
+          changed = true
+        }
+      }
+
+      return changed ? next : prev
+    })
+  }, [detectedWeights, editedProgressiveKeys])
 
   const {
     isSupported,
@@ -760,6 +823,7 @@ export function LogWorkoutPage() {
   }
 
   function handleAddProgressiveBlock(exKey: string) {
+    setEditedProgressiveKeys((prev) => ({ ...prev, [exKey]: true }))
     setProgressiveSets((prev) => {
       const current = prev[exKey] ?? []
       const lastRow = current[current.length - 1]
@@ -779,6 +843,7 @@ export function LogWorkoutPage() {
     field: 'sets' | 'reps' | 'kg',
     val: string
   ) {
+    setEditedProgressiveKeys((prev) => ({ ...prev, [exKey]: true }))
     setProgressiveSets((prev) => ({
       ...prev,
       [exKey]: (prev[exKey] ?? []).map((r) => (r.id === rowId ? { ...r, [field]: val } : r)),
@@ -786,6 +851,7 @@ export function LogWorkoutPage() {
   }
 
   function handleRemoveProgressiveBlock(exKey: string, rowId: string) {
+    setEditedProgressiveKeys((prev) => ({ ...prev, [exKey]: true }))
     setProgressiveSets((prev) => ({
       ...prev,
       [exKey]: (prev[exKey] ?? []).filter((r) => r.id !== rowId),
@@ -834,6 +900,31 @@ export function LogWorkoutPage() {
         }
         if (maxBlockKg > 0) {
           finalWeights[item.key] = maxBlockKg
+        }
+
+        // Si el usuario editó o añadió bloques manualmente, actualiza esa línea en el texto guardado
+        if (editedProgressiveKeys[item.key]) {
+          const cleanName = item.label.replace(/\s*\([^)]*\)/g, '').trim()
+          const expandedChain: string[] = []
+          const expandedKgs: string[] = []
+          for (const b of blocks) {
+            const s = Math.max(1, Math.round(Number(b.sets)))
+            const r = Math.max(1, Math.round(Number(b.reps)))
+            const k = Number(b.kg) || 0
+            for (let i = 0; i < s; i++) {
+              expandedChain.push(String(r))
+              expandedKgs.push(`${k} kg`)
+            }
+          }
+          const replacementLine = `${cleanName} ${expandedChain.length} series con ${expandedKgs.join(', ')} (${expandedChain.join('x')})`
+          const lines = enrichedText.split(/\r?\n/)
+          const lineIdx = lines.findIndex((l) => item.pattern.test(normalizeSpanishNumbers(l)))
+          if (lineIdx !== -1) {
+            lines[lineIdx] = replacementLine
+            enrichedText = lines.join('\n')
+          } else {
+            enrichedText = `${enrichedText}\n${replacementLine}`
+          }
         }
         continue
       }
@@ -1079,6 +1170,7 @@ export function LogWorkoutPage() {
       setCustomWeights({})
       setCustomReps({})
       setProgressiveSets({})
+      setEditedProgressiveKeys({})
       setCardioPaceOrTime('')
       setEffortLevel('exigente')
       setShowManualTuning(true)

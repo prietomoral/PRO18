@@ -155,8 +155,8 @@ Analiza el texto libre de la sesión y devuelve ÚNICAMENTE un objeto JSON váli
       "isBodyweightLoad": true
     }
   ],
-  "weights": { "pull_up": -15, "dips": 5, "press": 20, "squat": 50, "deadlift": 60 },
-  "repsMap": { "pull_up": 24, "dips": 21, "press": 24, "squat": 24, "deadlift": 15 },
+  "weights": { "pull_up": -15, "dips": 15, "press": 20, "squat": 50, "deadlift": 60 },
+  "repsMap": { "pull_up": 24, "dips": 15, "press": 24, "squat": 24, "deadlift": 15 },
   "tonnage": 2485,
   "kcal": 420,
   "muscles": { "back": 3, "chest": 2, "shoulders": 3, "arms": 2, "quads": 3, "hamstrings": 3, "glutes": 3, "core": 2, "calves": 1 },
@@ -167,7 +167,7 @@ Reglas de interpretación:
 1. Goma / banda de asistencia ("goma de 15", "goma azul"): maxWeightKg y weights[key] NEGATIVOS (-15), isBodyweightLoad = true, tonnageKg = 0.
 2. Lastre en ejercicios corporales ("lastre de 5k"): maxWeightKg y weights[key] POSITIVOS (5), isBodyweightLoad = true, tonnageKg = totalReps * 5.
 3. Mancuernas / pesas dobles ("pesas de 10 kg", "mancuernas de 15", "en cada mano"): multiplica por 2 -> maxWeightKg = 20.
-4. Series progresivas sin reps explícitas ("2 series con 50 kg y otra con 60 kg"): resume como "2 series (50 kg) + 1 serie (60 kg)", estima 5 reps por serie si no se indican y suma el tonelaje exacto.
+4. Series con progresión de peso ("fondos con lastre 3 series con 5kg, 10kg y 15kg 5x5x5" o "2 series con 50 kg y otra con 60 kg"): NO aplanes todo al peso máximo. Desglosa cada bloque en "summary" (ej: "1×5 (+5 kg) + 1×5 (+10 kg) + 1×5 (+15 kg)" o "2 series (50 kg) + 1 serie (60 kg)"), pon el peso máximo alcanzado en "maxWeightKg" y "weights[key]", y calcula "tonnageKg" sumando cada serie por su peso real (5×5 + 5×10 + 5×15 = 150 kg). Si no se indican reps, estima 5 reps por serie.
 5. Intensidad muscular ("muscles"): enteros de 1 a 3 usando solo: chest, back, shoulders, arms, core, quads, hamstrings, glutes, calves, lowerback.
 6. Sensación / RPE: Si el atleta indica que fue "Cómodo" (RPE <= 6), anímale a subir ligeramente carga o ritmo en la próxima sesión. Si indica "Duro" o "Al límite" (RPE >= 8.5), prioriza recuperación activa, sueño y descarga muscular.
 

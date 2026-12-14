@@ -358,6 +358,68 @@ export function parseStructuredExercises(rawText: string): StructuredExerciseIte
       continue
     }
 
+    // Secuencia explícita por serie ("5x5x5", "8x8x7x6", "6-6-5-4")
+    const chainMatch = norm.match(/\b(\d{1,2}(?:\s*[xX×-]\s*\d{1,2}){2,})\b/)
+
+    // Caso A0: Lista de pesos progresivos por serie ("5kg, 10 kg y 15 kg" + "5x5x5" o "de 5 reps")
+    const allKgList = kgMatches
+      .map((m) => parseFloat(m[1].replace(/\s+/g, '').replace(',', '.')) * mult)
+      .filter((n) => !Number.isNaN(n) && n !== 0)
+
+    if (allKgList.length >= 2) {
+      const signedWeights = allKgList.map((w) => (hasBand ? -Math.abs(w) : w))
+      const progMaxWeightKg = hasBand ? Math.min(...signedWeights) : Math.max(...signedWeights)
+      const prefix = !hasBand && meta.isBodyweightLoad ? '+' : ''
+
+      let repsPerWeight: number[] = []
+      if (chainMatch) {
+        const parsedChain = chainMatch[1]
+          .split(/\s*[xX×-]\s*/)
+          .map((n) => parseInt(n, 10))
+          .filter((n) => !Number.isNaN(n))
+        if (parsedChain.length === signedWeights.length) {
+          repsPerWeight = parsedChain
+        }
+      }
+
+      if (repsPerWeight.length === 0) {
+        const singleRepsMatch =
+          norm.match(/de\s+(\d+)\s*repeticiones/i) ||
+          norm.match(/(\d+)\s*[xX×]\s*(\d+)\b/) ||
+          norm.match(/(\d+)\s*series?\s*(?:de\s*)?(\d+)\b(?!\s*(?:kg|kilos?|k|cm|s|seg|m|[xX×-])\b)/i)
+        const baseReps = singleRepsMatch
+          ? parseInt(singleRepsMatch[2] ?? singleRepsMatch[1], 10)
+          : 5
+        repsPerWeight = signedWeights.map(() => baseReps)
+      }
+
+      const blocks = signedWeights.map((kg, idx) => ({
+        sets: blockMultiplier,
+        reps: repsPerWeight[idx] ?? 5,
+        kg,
+      }))
+
+      const totalReps = blocks.reduce((s, b) => s + b.sets * b.reps, 0)
+      const tonnageKg = Math.round(
+        blocks.reduce((s, b) => s + (b.kg > 0 ? b.sets * b.reps * b.kg : 0), 0)
+      )
+      const summary = blocks
+        .map((b) => `${b.sets}×${b.reps} (${b.kg > 0 ? prefix : ''}${b.kg} kg)`)
+        .join(' + ')
+
+      rawItems.push({
+        key: meta.key,
+        name: `${meta.label}${extraNote}`,
+        modality: meta.modality,
+        summary,
+        totalReps,
+        maxWeightKg: progMaxWeightKg,
+        tonnageKg,
+        isBodyweightLoad: meta.isBodyweightLoad,
+      })
+      continue
+    }
+
     // Caso A1: Bloques de series con distintos pesos sin reps explícitas ("2 series con 50 kg y otra con 60 kg")
     const weightedSetBlocks = Array.from(
       norm.matchAll(/\b(\d+)\s*(?:series?|veces|rondas?)\s*(?:con\s*|de\s*|a\s*)?(\d+(?:[.,]\d+)?)\s*(?:kg|kilos?|k)\b/gi)
@@ -420,9 +482,6 @@ export function parseStructuredExercises(rawText: string): StructuredExerciseIte
       })
       continue
     }
-
-    // Caso B: Secuencias de repeticiones por serie ("4 series de 6x6x5x4", "3 series de 8x8x8", "6-6-5-4")
-    const chainMatch = norm.match(/\b(\d{1,2}(?:\s*[xX×-]\s*\d{1,2}){2,})\b/)
 
     // Caso C: Múltiples bloques de series sin peso distinto ("1 serie de calentamiento de 3 y 4 series de 6")
     const multiSeries = Array.from(
