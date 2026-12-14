@@ -600,24 +600,26 @@ button {
    ========================================================= */
 @media (max-width: 767px) {
   .app-header {
-    padding: 10px 12px;
+    padding: 8px 12px;
   }
 
   .app-header-inner {
-    flex-wrap: wrap;
-    gap: 10px 8px;
+    flex-wrap: nowrap;
+    justify-content: space-between;
+    gap: 8px;
   }
 
   .app-header-inner > *:first-child {
-    order: 1;
     display: flex;
     align-items: center;
     gap: 6px;
+    flex-shrink: 0;
   }
 
   .brand-logo {
     font-size: 1.2rem;
-    gap: 6px;
+    gap: 5px;
+    white-space: nowrap;
   }
 
   .brand-pill {
@@ -625,32 +627,27 @@ button {
   }
 
   .app-header-inner > *:last-child {
-    order: 2;
-    margin-left: auto;
     display: flex;
     align-items: center;
     gap: 6px;
+    flex-shrink: 0;
   }
 
   .user-badge {
-    padding: 4px 10px 4px 5px;
-    font-size: 0.78rem;
-  }
-
-  .app-header-inner > *:nth-child(2) {
-    order: 3;
-    width: 100%;
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: center;
+    padding: 3px 9px 3px 4px;
+    font-size: 0.76rem;
     gap: 6px;
-    padding-top: 8px;
-    border-top: 1px solid var(--border-light);
+    white-space: nowrap;
   }
 
-  .stat-pill {
-    font-size: 0.74rem;
-    padding: 4px 9px;
+  .user-badge img {
+    width: 24px;
+    height: 24px;
+  }
+
+  .app-header-inner button {
+    padding: 6px 9px !important;
+    font-size: 0.74rem !important;
     white-space: nowrap;
   }
 }
