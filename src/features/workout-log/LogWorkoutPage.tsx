@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { supabase } from '@/data/supabase'
 import { useAuthStore } from '@/features/auth/useAuthStore'
 import { useWorkoutStore } from './useWorkoutStore'
@@ -224,42 +224,28 @@ function saveStoredAiExercises(workoutId: string, items: StructuredExerciseItem[
   }
 }
 
-function compressBoardImage(file: File): Promise<{ base64: string; mimeType: string }> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => {
-      const img = new Image()
-      img.onload = () => {
-        const maxDim = 1600
-        let { width, height } = img
-        if (width > maxDim || height > maxDim) {
-          if (width > height) {
-            height = Math.round((height * maxDim) / width)
-            width = maxDim
-          } else {
-            width = Math.round((width * maxDim) / height)
-            height = maxDim
-          }
-        }
-        const canvas = document.createElement('canvas')
-        canvas.width = width
-        canvas.height = height
-        const ctx = canvas.getContext('2d')
-        if (!ctx) {
-          reject(new Error('No se pudo procesar la imagen'))
-          return
-        }
-        ctx.drawImage(img, 0, 0, width, height)
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.85)
-        const base64 = dataUrl.split(',')[1] || ''
-        resolve({ base64, mimeType: 'image/jpeg' })
-      }
-      img.onerror = () => reject(new Error('Archivo de imagen no válido'))
-      img.src = String(reader.result)
-    }
-    reader.onerror = () => reject(new Error('No se pudo leer la foto'))
-    reader.readAsDataURL(file)
-  })
+function videoToJpegBase64(video: HTMLVideoElement): string {
+  const maxDim = 1400
+  let width = video.videoWidth || 1280
+  let height = video.videoHeight || 720
+
+  if (width > maxDim || height > maxDim) {
+    const scale = Math.min(maxDim / width, maxDim / height)
+    width = Math.round(width * scale)
+    height = Math.round(height * scale)
+  }
+
+  const canvas = document.createElement('canvas')
+  canvas.width = width
+  canvas.height = height
+
+  const ctx = canvas.getContext('2d')
+  if (ctx) {
+    ctx.drawImage(video, 0, 0, width, height)
+  }
+
+  const dataUrl = canvas.toDataURL('image/jpeg', 0.88)
+  return dataUrl.split(',')[1] || ''
 }
 
 function getIsoDaysAgo(days: number): string {
@@ -570,11 +556,13 @@ export function LogWorkoutPage() {
   const { exercises: catalogExercises, userRms, syncWeightsToRms, syncRunningPrs } = useExercisesStore()
 
   const summaryCardRef = useRef<HTMLDivElement | null>(null)
-  const boardFileInputRef = useRef<HTMLInputElement | null>(null)
+  const videoRef = useRef<HTMLVideoElement | null>(null)
+  const streamRef = useRef<MediaStream | null>(null)
 
   const [date, setDate] = useState(getIsoDaysAgo(0))
   const [rawText, setRawText] = useState('')
   const [effortLevel, setEffortLevel] = useState<EffortLevel | null>('exigente')
+  const [showCameraModal, setShowCameraModal] = useState(false)
   const [scanningBoard, setScanningBoard] = useState(false)
   const [saving, setSaving] = useState(false)
   const [toastMsg, setToastMsg] = useState<string | null>(null)
@@ -587,6 +575,22 @@ export function LogWorkoutPage() {
   const [customReps, setCustomReps] = useState<Record<string, string>>({})
   const [progressiveSets, setProgressiveSets] = useState<Record<string, ProgressiveSetRow[]>>({})
   const [cardioPaceOrTime, setCardioPaceOrTime] = useState('')
+
+  const stopCamera = () => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => track.stop())
+      streamRef.current = null
+    }
+    setShowCameraModal(false)
+  }
+
+  useEffect(() => {
+    return () => {
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((track) => track.stop())
+      }
+    }
+  }, [])
 
   const weightedRules = useMemo<WeightedExerciseRule[]>(() => {
     const merged: WeightedExerciseRule[] = BASE_WEIGHTED_EXERCISES.map((base) => {
@@ -666,22 +670,62 @@ export function LogWorkoutPage() {
     setToastMsg(msg)
   }
 
-  async function handleBoardPhotoChange(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0]
-    e.target.value = ''
-    if (!file) return
-
+  async function handleOpenBoardCamera() {
     if (isListening) stopListening()
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      showBanner('⚠️ Tu navegador no permite acceso directo a la cámara (requiere HTTPS o localhost).')
+      return
+    }
+
+    try {
+      setToastMsg(null)
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: { ideal: 'environment' },
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+        },
+        audio: false,
+      })
+
+      streamRef.current = stream
+      setShowCameraModal(true)
+
+      setTimeout(() => {
+        if (videoRef.current) {
+          videoRef.current.muted = true
+          videoRef.current.volume = 0
+          videoRef.current.srcObject = stream
+          videoRef.current.play().catch(console.error)
+        }
+      }, 50)
+    } catch {
+      showBanner('⚠️ No se pudo abrir la cámara. Revisa los permisos del navegador.')
+    }
+  }
+
+  async function handleCaptureBoardFrame() {
+    const video = videoRef.current
+    if (!video) return
+
+    const base64 = videoToJpegBase64(video)
+    stopCamera()
+
+    if (!base64) {
+      showBanner('⚠️ No se pudo capturar la imagen de la cámara.')
+      return
+    }
+
     setScanningBoard(true)
     showBanner('📷 Leyendo pizarra con IA...')
 
     try {
-      const { base64, mimeType } = await compressBoardImage(file)
       const { data, error } = await supabase.functions.invoke('analyze-workout', {
         body: {
           mode: 'transcribe-board',
           imageBase64: base64,
-          mimeType,
+          mimeType: 'image/jpeg',
         },
       })
 
@@ -691,7 +735,7 @@ export function LogWorkoutPage() {
 
       const transcribed = String(data?.transcribedText || '').trim()
       if (!transcribed) {
-        throw new Error('No se detectó texto de entrenamiento en la imagen')
+        throw new Error('No se detectó texto de entrenamiento en la foto')
       }
 
       setRawText((prev) => {
@@ -839,7 +883,7 @@ export function LogWorkoutPage() {
 
     const trimmed = rawText.trim()
     if (!trimmed) {
-      showBanner('⚠️ Escribe, dicta o escanea la pizarra del entrenamiento de hoy.')
+      showBanner('⚠️ Escribe, dicta o fotografía la pizarra del entrenamiento de hoy.')
       window.scrollTo({ top: 0, behavior: 'smooth' })
       return
     }
@@ -1177,6 +1221,147 @@ export function LogWorkoutPage() {
         </div>
       )}
 
+      {/* MODAL DE CÁMARA EN DIRECTO PARA FOTOGRAFIAR LA PIZARRA */}
+      {showCameraModal && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 9999,
+            background: 'rgba(2, 6, 23, 0.85)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 16,
+          }}
+        >
+          <div
+            style={{
+              background: 'var(--surface)',
+              borderRadius: 18,
+              maxWidth: 520,
+              width: '100%',
+              overflow: 'hidden',
+              border: '1px solid var(--border)',
+              boxShadow: '0 20px 45px rgba(0,0,0,0.45)',
+            }}
+          >
+            <div
+              style={{
+                padding: '12px 16px',
+                borderBottom: '1px solid var(--border)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+              }}
+            >
+              <span style={{ fontSize: '0.92rem', fontWeight: 800 }}>
+                📷 Encuadra la pizarra del box
+              </span>
+              <button
+                type="button"
+                onClick={stopCamera}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  color: 'var(--muted)',
+                  fontSize: '1.1rem',
+                  fontWeight: 900,
+                  cursor: 'pointer',
+                  padding: '2px 6px',
+                }}
+              >
+                ✕
+              </button>
+            </div>
+
+            <div
+              style={{
+                background: '#000',
+                position: 'relative',
+                aspectRatio: '16 / 10',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <video
+                ref={videoRef}
+                playsInline
+                muted
+                style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+              />
+              <div
+                style={{
+                  position: 'absolute',
+                  inset: 14,
+                  border: '2px dashed rgba(52, 211, 153, 0.8)',
+                  borderRadius: 12,
+                  pointerEvents: 'none',
+                }}
+              />
+            </div>
+
+            <div
+              style={{
+                padding: '8px 14px',
+                background: 'rgba(245, 158, 11, 0.12)',
+                color: '#b45309',
+                fontSize: '0.75rem',
+                fontWeight: 600,
+                borderTop: '1px solid rgba(245, 158, 11, 0.25)',
+              }}
+            >
+              💡 Evita reflejos directos en la pizarra y procura que los ejercicios y pesos se vean nítidos.
+            </div>
+
+            <div
+              style={{
+                padding: 14,
+                display: 'flex',
+                gap: 10,
+                background: 'var(--surface-2)',
+              }}
+            >
+              <button
+                type="button"
+                onClick={stopCamera}
+                style={{
+                  flex: 1,
+                  padding: '10px 14px',
+                  borderRadius: 12,
+                  border: '1px solid var(--border)',
+                  background: 'var(--surface)',
+                  color: 'var(--text)',
+                  fontSize: '0.84rem',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={handleCaptureBoardFrame}
+                style={{
+                  flex: 1.4,
+                  padding: '10px 14px',
+                  borderRadius: 12,
+                  border: 'none',
+                  background: '#2563eb',
+                  color: '#fff',
+                  fontSize: '0.86rem',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                }}
+              >
+                📸 Capturar y leer
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <div className="grid-2">
         {/* COLUMNA IZQUIERDA: REGISTRO AUTOMÁTICO EN 1 PASO */}
         <div className="card">
@@ -1222,17 +1407,10 @@ export function LogWorkoutPage() {
           >
             <label style={{ marginBottom: 0 }}>Dicta, escribe o fotografía la pizarra</label>
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-              <input
-                ref={boardFileInputRef}
-                type="file"
-                accept="image/*"
-                onChange={handleBoardPhotoChange}
-                style={{ display: 'none' }}
-              />
               <button
                 type="button"
-                onClick={() => boardFileInputRef.current?.click()}
-                disabled={scanningBoard}
+                onClick={handleOpenBoardCamera}
+                disabled={scanningBoard || isListening}
                 style={{
                   background: 'rgba(59,130,246,0.12)',
                   border: '1px solid rgba(59,130,246,0.45)',
@@ -1252,6 +1430,7 @@ export function LogWorkoutPage() {
               <button
                 type="button"
                 onClick={toggleListening}
+                disabled={scanningBoard}
                 style={{
                   background: isListening ? '#ef4444' : 'rgba(249,115,22,0.16)',
                   border: `1px solid ${isListening ? '#f87171' : 'var(--accent)'}`,
@@ -1322,7 +1501,7 @@ export function LogWorkoutPage() {
 
           <textarea
             rows={5}
-            placeholder="Dicta, escribe o sube una foto de la pizarra del box (ej: dominadas con goma de 15 kg 4x6, peso muerto 2 series con 50 kg y otra con 60 kg, 8 km running a 4:45/km...)..."
+            placeholder="Dicta, escribe o fotografía la pizarra del box (ej: dominadas con goma de 15 kg 4x6, peso muerto 2 series con 50 kg y otra con 60 kg, 8 km running a 4:45/km...)..."
             value={rawText}
             onChange={(e) => setRawText(e.target.value)}
           />
