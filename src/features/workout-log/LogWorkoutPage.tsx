@@ -286,6 +286,61 @@ function parseProgressiveBlocksFromSummary(
   return blocks.length >= 2 ? blocks : []
 }
 
+function buildLiveExercisePreview(
+  rule: DetectedWeightedExercise,
+  blocks: ProgressiveSetRow[],
+  customWeightStr: string | undefined,
+  customRepsStr: string | undefined
+): string {
+  const validBlocks = blocks.filter((b) => Number(b.sets) > 0 && Number(b.reps) > 0)
+
+  if (validBlocks.length > 0) {
+    return validBlocks
+      .map((b) => {
+        const s = Math.max(1, Math.round(Number(b.sets)))
+        const r = Math.max(1, Math.round(Number(b.reps)))
+        const k = Number(b.kg) || 0
+        const prefix = k > 0 && rule.isBodyweightLoad ? '+' : ''
+        return k === 0 ? `${s}×${r} (Corporal)` : `${s}×${r} (${prefix}${k} kg)`
+      })
+      .join(' + ')
+  }
+
+  const hasCustomW = customWeightStr !== undefined && customWeightStr.trim() !== ''
+  const hasCustomR = customRepsStr !== undefined && customRepsStr.trim() !== ''
+
+  const effectiveKg = hasCustomW
+    ? parseFloat(customWeightStr.replace(',', '.'))
+    : rule.detectedKg
+  const effectiveReps = hasCustomR
+    ? parseInt(customRepsStr.trim(), 10)
+    : rule.detectedReps
+
+  const weightChanged =
+    hasCustomW && !Number.isNaN(effectiveKg as number) && effectiveKg !== rule.detectedKg
+  const repsChanged =
+    hasCustomR && !Number.isNaN(effectiveReps as number) && effectiveReps !== rule.detectedReps
+
+  if (!weightChanged && !repsChanged && rule.detectedSummary) {
+    if (effectiveKg === null || effectiveKg === 0) {
+      return `${rule.detectedSummary} · Peso corporal (0 kg)`
+    }
+    return rule.detectedSummary
+  }
+
+  const basePart =
+    !Number.isNaN(effectiveReps as number) && (effectiveReps ?? 0) > 0
+      ? `${effectiveReps} reps`
+      : rule.detectedSummary?.split('·')[0]?.trim() || '15 reps'
+
+  if (!Number.isNaN(effectiveKg as number) && effectiveKg !== null && effectiveKg !== 0) {
+    const prefix = effectiveKg > 0 && rule.isBodyweightLoad ? '+' : ''
+    return `${basePart} · ${prefix}${effectiveKg} kg`
+  }
+
+  return `${basePart} · Peso corporal (0 kg)`
+}
+
 function buildCoachFeedback(
   session: WorkoutSession,
   aiAdvice?: string | null,
@@ -884,6 +939,7 @@ export function LogWorkoutPage() {
 
       if (blocks.length > 0) {
         let maxBlockKg = 0
+        let minNegKg = 0
         let totalBlockReps = 0
         for (const b of blocks) {
           const s = Math.max(1, Math.round(Number(b.sets)))
@@ -893,6 +949,8 @@ export function LogWorkoutPage() {
           if (k > 0) {
             progressiveTonnage += s * r * k
             if (k > maxBlockKg) maxBlockKg = k
+          } else if (k < 0 && (minNegKg === 0 || k > minNegKg)) {
+            minNegKg = k
           }
         }
         if (totalBlockReps > 0) {
@@ -900,23 +958,28 @@ export function LogWorkoutPage() {
         }
         if (maxBlockKg > 0) {
           finalWeights[item.key] = maxBlockKg
+        } else if (minNegKg < 0) {
+          finalWeights[item.key] = minNegKg
+        } else {
+          delete finalWeights[item.key]
         }
 
-        // Si el usuario editó o añadió bloques manualmente, actualiza esa línea en el texto guardado
         if (editedProgressiveKeys[item.key]) {
           const cleanName = item.label.replace(/\s*\([^)]*\)/g, '').trim()
           const expandedChain: string[] = []
           const expandedKgs: string[] = []
+          const hasAnyBand = blocks.some((b) => (Number(b.kg) || 0) < 0)
           for (const b of blocks) {
             const s = Math.max(1, Math.round(Number(b.sets)))
             const r = Math.max(1, Math.round(Number(b.reps)))
-            const k = Number(b.kg) || 0
+            const k = Math.abs(Number(b.kg) || 0)
             for (let i = 0; i < s; i++) {
               expandedChain.push(String(r))
               expandedKgs.push(`${k} kg`)
             }
           }
-          const replacementLine = `${cleanName} ${expandedChain.length} series con ${expandedKgs.join(', ')} (${expandedChain.join('x')})`
+          const bandHint = hasAnyBand ? ' con goma' : ''
+          const replacementLine = `${cleanName}${bandHint} ${expandedChain.length} series con ${expandedKgs.join(', ')} (${expandedChain.join('x')})`
           const lines = enrichedText.split(/\r?\n/)
           const lineIdx = lines.findIndex((l) => item.pattern.test(normalizeSpanishNumbers(l)))
           if (lineIdx !== -1) {
@@ -935,14 +998,54 @@ export function LogWorkoutPage() {
       if (!Number.isNaN(numVal)) {
         if (numVal === 0) {
           delete finalWeights[item.key]
-          continue
+        } else {
+          finalWeights[item.key] = numVal
+          if (numVal > 0) {
+            progressiveTonnage += repsForItem * numVal
+          }
         }
-        finalWeights[item.key] = numVal
-        if (numVal > 0) {
-          progressiveTonnage += repsForItem * numVal
+
+        const weightModified = numVal !== item.detectedKg
+        const repsModified =
+          !Number.isNaN(parsedOverrideReps) && parsedOverrideReps > 0 && parsedOverrideReps !== item.detectedReps
+
+        if (weightModified || repsModified) {
+          const cleanName = item.label.replace(/\s*\([^)]*\)/g, '').trim()
+          const weightPart =
+            numVal === 0
+              ? 'peso corporal'
+              : numVal < 0
+                ? `con goma de ${Math.abs(numVal)} kg`
+                : `con ${numVal} kg`
+          const replacementLine = `${cleanName} ${repsForItem} reps ${weightPart}`
+          const lines = enrichedText.split(/\r?\n/)
+          const lineIdx = lines.findIndex((l) => item.pattern.test(normalizeSpanishNumbers(l)))
+          if (lineIdx !== -1) {
+            lines[lineIdx] = replacementLine
+            enrichedText = lines.join('\n')
+          }
         }
-      } else if (finalWeights[item.key] > 0) {
-        progressiveTonnage += repsForItem * finalWeights[item.key]
+      } else {
+        if (!Number.isNaN(parsedOverrideReps) && parsedOverrideReps > 0 && parsedOverrideReps !== item.detectedReps) {
+          const cleanName = item.label.replace(/\s*\([^)]*\)/g, '').trim()
+          const existingW = finalWeights[item.key]
+          const weightPart =
+            existingW && existingW < 0
+              ? `con goma de ${Math.abs(existingW)} kg`
+              : existingW && existingW > 0
+                ? `con ${existingW} kg`
+                : ''
+          const replacementLine = `${cleanName} ${repsForItem} reps ${weightPart}`.trim()
+          const lines = enrichedText.split(/\r?\n/)
+          const lineIdx = lines.findIndex((l) => item.pattern.test(normalizeSpanishNumbers(l)))
+          if (lineIdx !== -1) {
+            lines[lineIdx] = replacementLine
+            enrichedText = lines.join('\n')
+          }
+        }
+        if (finalWeights[item.key] > 0) {
+          progressiveTonnage += repsForItem * finalWeights[item.key]
+        }
       }
     }
 
@@ -1735,6 +1838,12 @@ export function LogWorkoutPage() {
                     const effectiveKg = currentVal !== '' ? parseFloat(currentVal) : null
                     const prevMax = historicalMaxWeights[rule.key] ?? 0
                     const blocks = progressiveSets[rule.key] ?? []
+                    const livePreviewText = buildLiveExercisePreview(
+                      rule,
+                      blocks,
+                      hasCustomOverride ? customWeights[rule.key] : undefined,
+                      hasRepsOverride ? customReps[rule.key] : undefined
+                    )
 
                     return (
                       <div
@@ -1759,20 +1868,19 @@ export function LogWorkoutPage() {
                             🏋️ {rule.label}
                           </span>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                            {rule.detectedSummary && (
-                              <span
-                                style={{
-                                  fontSize: '0.74rem',
-                                  fontWeight: 800,
-                                  padding: '2px 8px',
-                                  borderRadius: 6,
-                                  background: 'rgba(249, 115, 22, 0.16)',
-                                  color: 'var(--accent)',
-                                }}
-                              >
-                                📊 {rule.detectedSummary}
-                              </span>
-                            )}
+                            <span
+                              style={{
+                                fontSize: '0.74rem',
+                                fontWeight: 800,
+                                padding: '2px 8px',
+                                borderRadius: 6,
+                                background: 'rgba(34, 197, 94, 0.16)',
+                                color: '#15803d',
+                                border: '1px solid rgba(34, 197, 94, 0.35)',
+                              }}
+                            >
+                              ✅ Se guardará: {livePreviewText}
+                            </span>
                             {prevMax > 0 && (
                               <span style={{ fontSize: '0.74rem', color: 'var(--green)', fontWeight: 700 }}>
                                 🏆 RM / Máx: {rule.isBodyweightLoad ? `+${prevMax} kg` : `${prevMax} kg`}
