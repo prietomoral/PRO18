@@ -1,6 +1,10 @@
 import { create } from 'zustand'
 import { supabase } from '@/data/supabase'
-import { formatPaceFromSec, formatSecondsToClock } from '@/domain/workoutCalculator'
+import {
+  formatPaceFromSec,
+  formatSecondsToClock,
+  parseStructuredExercises,
+} from '@/domain/workoutCalculator'
 import type { Modality, MuscleIntensity, MuscleKey, RunningData } from '@/domain/types'
 
 export interface CatalogExercise {
@@ -239,6 +243,7 @@ export const useExercisesStore = create<ExercisesState>((set, get) => ({
     const { exercises, userRms, upsertUserRm } = get()
     const newRecords: string[] = []
     const lowerText = rawText.toLowerCase()
+    const structured = parseStructuredExercises(rawText)
 
     for (const ex of exercises) {
       if (ex.modality === 'R') continue
@@ -247,19 +252,32 @@ export const useExercisesStore = create<ExercisesState>((set, get) => ({
       if (!matchedTerm) continue
 
       let detectedKg = 0
+
+      // 1. Revisar pesos explícitos confirmados en el workout (ignorando negativos de asistencia)
       for (const [k, v] of Object.entries(explicitWeights)) {
-        if (ex.slug.includes(k.replace('_', '-')) && v > detectedKg) {
+        if (typeof v === 'number' && v > 0 && ex.slug.includes(k.replace(/_/g, '-')) && v > detectedKg) {
           detectedKg = v
         }
       }
 
+      // 2. Revisar ejercicios parseados estructuradamente (ya descarta goma de asistencia)
+      for (const item of structured) {
+        if (item.maxWeightKg > 0 && ex.slug.includes(item.key.replace(/_/g, '-')) && item.maxWeightKg > detectedKg) {
+          detectedKg = item.maxWeightKg
+        }
+      }
+
+      // 3. Fallback regex sobre texto asegurando que no haya indicación de goma/banda asistida
       const escaped = matchedTerm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-      const regex = new RegExp(`${escaped}[^\\d\\n]{0,22}(\\d+(?:[.,]\\d+)?)\\s*(?:kg|kilos?)`, 'i')
-      const m = rawText.match(regex)
-      if (m?.[1]) {
-        const parsed = parseFloat(m[1].replace(',', '.'))
-        if (!Number.isNaN(parsed) && parsed > detectedKg) {
-          detectedKg = parsed
+      const regex = new RegExp(`${escaped}([^\\n]{0,35})`, 'i')
+      const lineMatch = rawText.match(regex)
+      if (lineMatch?.[1] && !/\b(?:goma|banda|el[aá]stica|asistid[oa]s?)\b/i.test(lineMatch[1])) {
+        const kgMatch = lineMatch[1].match(/(?:con|a|@|de)?\s*(\d+(?:[.,]\d+)?)\s*(?:kg|kilos?)\b/i)
+        if (kgMatch?.[1]) {
+          const parsed = parseFloat(kgMatch[1].replace(',', '.'))
+          if (!Number.isNaN(parsed) && parsed > detectedKg) {
+            detectedKg = parsed
+          }
         }
       }
 
@@ -294,9 +312,27 @@ export const useExercisesStore = create<ExercisesState>((set, get) => ({
     const target = RUNNING_DISTANCE_TARGETS.find(
       (t) => runData.distanceKm >= t.minKm && runData.distanceKm <= t.maxKm
     )
-    if (!target) return []
 
-    const catalogItem = exercises.find((e) => e.slug.startsWith(target.slugPrefix))
+    let catalogItem: CatalogExercise | undefined
+    let label = `${runData.distanceKm.toFixed(1)}K`
+
+    if (target) {
+      catalogItem = exercises.find((e) => e.slug.startsWith(target.slugPrefix))
+      label = target.label
+    } else {
+      // Buscar distancias personalizadas creadas en el catálogo (ej. 15K, 20K)
+      const roundedKm = Math.round(runData.distanceKm)
+      if (Math.abs(runData.distanceKm - roundedKm) <= 0.25 && roundedKm >= 2) {
+        const kmRx = new RegExp(`\\b${roundedKm}\\s*(?:k|km)\\b`, 'i')
+        catalogItem = exercises.find(
+          (e) =>
+            (e.modality === 'R' || e.category.toLowerCase() === 'running') &&
+            kmRx.test(`${e.name} ${e.synonyms.join(' ')}`)
+        )
+        label = `${roundedKm}K`
+      }
+    }
+
     if (!catalogItem) return []
 
     const prevBest = userRms[catalogItem.id]?.bestTimeSec ?? null
@@ -313,8 +349,8 @@ export const useExercisesStore = create<ExercisesState>((set, get) => ({
 
       achieved.push(
         prevBest !== null
-          ? `Nuevo récord ${target.label}: ${formatSecondsToClock(runData.durationSec)} (antes ${formatSecondsToClock(prevBest)})`
-          : `Marca ${target.label}: ${formatSecondsToClock(runData.durationSec)} (${paceNote})`
+          ? `Nuevo récord ${label}: ${formatSecondsToClock(runData.durationSec)} (antes ${formatSecondsToClock(prevBest)})`
+          : `Marca ${label}: ${formatSecondsToClock(runData.durationSec)} (${paceNote})`
       )
     }
 

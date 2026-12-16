@@ -6,34 +6,93 @@ const corsHeaders = {
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 }
 
-async function callGeminiWithFallback(apiKey: string, payload: unknown) {
-  const models = ['gemini-3.5-flash-lite', 'gemini-3-flash-preview', 'gemini-2.5-flash']
+async function discoverFallbackModels(apiKey: string): Promise<string[]> {
+  try {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`
+    )
+    if (!res.ok) return []
+    const data = await res.json()
+    const list = Array.isArray(data?.models) ? data.models : []
+    return list
+      .filter(
+        (m: Record<string, unknown>) =>
+          Array.isArray(m.supportedGenerationMethods) &&
+          m.supportedGenerationMethods.includes('generateContent') &&
+          typeof m.name === 'string' &&
+          /gemini-(3|2\.[5-9]|flash|pro)/i.test(m.name) &&
+          !/embedding|imagen|veo|tts|audio|robotics/i.test(m.name)
+      )
+      .map((m: Record<string, unknown>) => String(m.name).replace(/^models\//, ''))
+      .slice(0, 4)
+  } catch {
+    return []
+  }
+}
+
+async function callGeminiWithFallback(apiKey: string, payload: Record<string, unknown>) {
+  const primaryModels = ['gemini-3-flash-preview', 'gemini-3.1-flash-lite-preview']
+  const tried = new Set<string>()
   const errors: string[] = []
 
-  for (const model of models) {
-    try {
-      const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
+  const tryModels = async (modelsToTry: string[]) => {
+    for (const model of modelsToTry) {
+      if (tried.has(model)) continue
+      tried.add(model)
+
+      try {
+        const res = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          }
+        )
+        const data = await res.json()
+        if (res.ok) {
+          return { ok: true, data, model }
         }
-      )
-      const data = await res.json()
-      if (res.ok) {
-        return { ok: true, data, model }
+        const msg = data?.error?.message || `HTTP ${res.status}`
+        errors.push(`${model}: ${msg}`)
+        console.warn(`[analyze-workout] Fallo con ${model}:`, msg)
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e)
+        errors.push(`${model}: ${msg}`)
       }
-      const msg = data?.error?.message || `HTTP ${res.status}`
-      errors.push(`${model}: ${msg}`)
-      console.warn(`[analyze-workout] Fallo con ${model}:`, msg)
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e)
-      errors.push(`${model}: ${msg}`)
     }
+    return null
+  }
+
+  const firstAttempt = await tryModels(primaryModels)
+  if (firstAttempt) return firstAttempt
+
+  const discovered = await discoverFallbackModels(apiKey)
+  if (discovered.length > 0) {
+    const secondAttempt = await tryModels(discovered)
+    if (secondAttempt) return secondAttempt
   }
 
   return { ok: false, error: errors.join(' | ') }
+}
+
+function safeParseJsonObject(rawText: string): Record<string, unknown> {
+  const cleaned = rawText
+    .replace(/^```json\s*/i, '')
+    .replace(/^```\s*/i, '')
+    .replace(/```\s*$/, '')
+    .trim()
+
+  try {
+    return JSON.parse(cleaned)
+  } catch {
+    const firstBrace = cleaned.indexOf('{')
+    const lastBrace = cleaned.lastIndexOf('}')
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+      return JSON.parse(cleaned.slice(firstBrace, lastBrace + 1))
+    }
+    throw new Error(`JSON inválido recibido de Gemini: ${cleaned.slice(0, 120)}`)
+  }
 }
 
 serve(async (req) => {
@@ -52,7 +111,7 @@ serve(async (req) => {
 
     const body = await req.json()
 
-    // MODO 1: TRANSCRIBIR FOTO DE PIZARRA DE GIMNASIO / BOX
+    // MODO 1: TRANSCRIBIR FOTO DE PIZARRA
     if (body.mode === 'transcribe-board') {
       const imageBase64 = String(body.imageBase64 || '').trim()
       const mimeType = String(body.mimeType || 'image/jpeg').trim()
@@ -64,31 +123,18 @@ serve(async (req) => {
         )
       }
 
-      const ocrPrompt = `Eres un entrenador de CrossFit, HYROX y fuerza. Lee el entrenamiento escrito en esta foto de pizarra de gimnasio y transcríbelo a texto limpio en español o nomenclatura estándar de WOD, listo para que un atleta lo registre.
-
+      const ocrPrompt = `Eres un entrenador de CrossFit, HYROX y fuerza. Lee el entrenamiento escrito en esta foto de pizarra de gimnasio y transcríbelo a texto limpio en español o nomenclatura estándar de WOD.
 Reglas:
-1. Extrae bloques (ej. Fuerza, WOD, AMRAP, EMOM, For Time, Finisher), rondas, ejercicios, repeticiones, distancias y pesos (Rx/Scaled si aparecen, conservando los pesos principales).
-2. Usa líneas claras y separadas (ej: "4 series de 8 Back Squat con 60 kg" o "3 rondas: 400m Run + 15 Wall Balls 9 kg + 12 Pull-ups").
-3. Ignora nombres de alumnos apuntados en la pizarra, tiempos individuales de otras personas o dibujos decorativos.
-4. Devuelve ÚNICAMENTE el texto transcrito del entrenamiento, sin saludos, sin explicaciones y sin bloques markdown.`
+1. Extrae bloques, rondas, ejercicios, repeticiones, distancias y pesos.
+2. Usa líneas claras y separadas.
+3. Ignora nombres de alumnos, tiempos individuales o dibujos.
+4. Devuelve ÚNICAMENTE el texto transcrito del entrenamiento, sin saludos ni markdown.`
 
       const visionResult = await callGeminiWithFallback(apiKey, {
-        contents: [
-          {
-            parts: [
-              { text: ocrPrompt },
-              {
-                inlineData: {
-                  mimeType,
-                  data: imageBase64,
-                },
-              },
-            ],
-          },
-        ],
+        contents: [{ parts: [{ text: ocrPrompt }, { inlineData: { mimeType, data: imageBase64 } }] }],
         generationConfig: {
           temperature: 0.2,
-          maxOutputTokens: 1024,
+          maxOutputTokens: 2048,
         },
       })
 
@@ -108,7 +154,86 @@ Reglas:
       )
     }
 
-    // MODO 2: ANÁLISIS DE SESIÓN DE ENTRENAMIENTO
+    // MODO 2: SÍNTESIS PREVIA ANTES DE CONFIRMAR
+    if (body.mode === 'synthesize') {
+      const workoutInput = String(body.rawText || body.text || '').trim()
+      if (!workoutInput) {
+        return new Response(
+          JSON.stringify({ error: 'Texto vacío' }),
+          { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        )
+      }
+
+      const synthPrompt = `Eres un analizador experto de entrenamientos (CrossFit, Calistenia, Halterofilia, HYROX, Running).
+Analiza el texto completo de forma semántica (no por palabras sueltas) y devuelve ÚNICAMENTE un JSON válido con esta estructura:
+
+{
+  "exercises": [
+    {
+      "key": "pull_up | dips | muscle_up | pike_push_up | push_up | dead_hang | plank | box_step_up | squat | deadlift | power_clean | snatch | thruster | press | lunges | wall_ball | kettlebell | dumbbell | sled_push | sled_pull | farmers_carry | sandbag | burpee_broad_jump | burpees | skierg | row | bike | run",
+      "name": "Nombre normalizado en español (ej: Bar / Ring Muscle-Up (con goma))",
+      "modality": "W | G | M | R",
+      "sets": 4,
+      "repsPerSet": 10,
+      "totalReps": 40,
+      "weightKg": 0,
+      "isBodyweightLoad": true,
+      "needsWeight": false,
+      "needsReps": false,
+      "summary": "4×10 (40 reps) · +5 kg",
+      "notes": "Detalle de progresión si hay pesos distintos por serie"
+    }
+  ],
+  "cardio": {
+    "hasCardio": false,
+    "distanceKm": 0,
+    "paceOrTime": "",
+    "needsPaceOrTime": false
+  }
+}
+
+Reglas críticas:
+1. Rondas repetidas: Si dice "4 rondas y diez repeticiones de X" o "4 rondas: 10 X + 10 Y", multiplica rondas × repeticiones (4 × 10 = 40 totalReps).
+2. Goma / asistencia: "con goma de 35 kg" -> weightKg negativo (-35), isBodyweightLoad = true, needsWeight = false.
+3. Lastre: "lastre de 5 kg" -> weightKg positivo (5), isBodyweightLoad = true, needsWeight = false.
+4. Pesos variables por serie ("3 series con 35 kg, 35 kg, 25 kg (3x3x3)" o "70 kg, 80 kg, 85 kg, 85 kg (8x8x8x8)"): pon el peso máximo en weightKg (o el de mayor asistencia si es negativo), suma todas las repeticiones en totalReps (ej. 9 o 32), detalla cada serie en "summary" (ej. "1×8 (70 kg) + 1×8 (80 kg) + 2×8 (85 kg)") y pon needsWeight = false.
+5. Cuándo marcar "needsWeight": true -> SOLO cuando sea un ejercicio que normalmente lleva carga externa (squat, deadlift, clean, snatch, thruster, press, wall_ball, kettlebell, dumbbell, sled, farmers_carry, sandbag) y el usuario NO haya puesto ningún peso en el texto. En gimnásticos sin mención de lastre/goma (dominadas, fondos, flexiones, burpees), weightKg = 0 y needsWeight = false.
+6. Cuándo marcar "needsReps": true -> SOLO cuando el usuario escribió un ejercicio sin indicar cuántas repeticiones o series hizo (ej. "zancada una serie con 22,5 kg" sin reps -> totalReps: 10 estimado, needsReps: true).
+
+Texto del entrenamiento:
+"""${workoutInput}"""`
+
+      const synthResult = await callGeminiWithFallback(apiKey, {
+        contents: [{ parts: [{ text: synthPrompt }] }],
+        generationConfig: {
+          temperature: 0.1,
+          maxOutputTokens: 4096,
+          responseMimeType: 'application/json',
+        },
+      })
+
+      if (!synthResult.ok) {
+        return new Response(
+          JSON.stringify({ error: synthResult.error }),
+          { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        )
+      }
+
+      const rawJson = synthResult.data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || '{}'
+      const parsed = safeParseJsonObject(rawJson)
+
+      return new Response(
+        JSON.stringify({
+          exercises: Array.isArray(parsed.exercises) ? parsed.exercises : [],
+          cardio: parsed.cardio || { hasCardio: false, distanceKm: 0, paceOrTime: '', needsPaceOrTime: false },
+          source: 'gemini',
+          model: synthResult.model,
+        }),
+        { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+    }
+
+    // MODO 3: CÁLCULO FINAL Y FEEDBACK DEL ENTRENADOR
     const {
       rawText,
       text,
@@ -140,44 +265,36 @@ Reglas:
       : 'No especificado'
 
     const prompt = `Eres un entrenador personal experto en fuerza, calistenia, CrossFit/HYROX y resistencia.
-Analiza el texto libre de la sesión y devuelve ÚNICAMENTE un objeto JSON válido con esta estructura exacta:
+Analiza la sesión ya confirmada por el atleta y devuelve ÚNICAMENTE un objeto JSON válido con esta estructura exacta:
 
 {
   "exercises": [
     {
       "key": "pull_up | dips | muscle_up | pike_push_up | push_up | dead_hang | plank | box_step_up | squat | deadlift | power_clean | snatch | thruster | press | lunges | wall_ball | kettlebell | dumbbell | sled_push | sled_pull | farmers_carry | sandbag | burpee_broad_jump | burpees | skierg | row | bike",
-      "name": "Nombre limpio en español (ej: Dominadas (con goma azul))",
+      "name": "Nombre limpio en español",
       "modality": "W | G | M | R",
-      "summary": "Resumen claro (ej: 4×6 (24 reps) · -15 kg)",
+      "summary": "Resumen claro",
       "totalReps": 24,
       "maxWeightKg": -15,
       "tonnageKg": 0,
       "isBodyweightLoad": true
     }
   ],
-  "weights": { "pull_up": -15, "dips": 15, "press": 20, "squat": 50, "deadlift": 60 },
-  "repsMap": { "pull_up": 24, "dips": 15, "press": 24, "squat": 24, "deadlift": 15 },
+  "weights": { "pull_up": -15 },
+  "repsMap": { "pull_up": 24 },
   "tonnage": 2485,
   "kcal": 420,
   "muscles": { "back": 3, "chest": 2, "shoulders": 3, "arms": 2, "quads": 3, "hamstrings": 3, "glutes": 3, "core": 2, "calves": 1 },
-  "feedback": "Feedback de entrenador cercano, motivador y muy específico en español (90-130 palabras). Menciona los ejercicios reales hechos, tiene en cuenta la sensación/RPE reportado por el atleta para ajustar el consejo de recuperación o progresión, y da un objetivo concreto para la próxima sesión."
+  "feedback": "Feedback de entrenador cercano, motivador y específico en español (90-130 palabras)."
 }
 
-Reglas de interpretación:
-1. Goma / banda de asistencia ("goma de 15", "goma azul"): maxWeightKg y weights[key] NEGATIVOS (-15), isBodyweightLoad = true, tonnageKg = 0.
-2. Lastre en ejercicios corporales ("lastre de 5k"): maxWeightKg y weights[key] POSITIVOS (5), isBodyweightLoad = true, tonnageKg = totalReps * 5.
-3. Mancuernas / pesas dobles ("pesas de 10 kg", "mancuernas de 15", "en cada mano"): multiplica por 2 -> maxWeightKg = 20.
-4. Series con progresión de peso ("fondos con lastre 3 series con 5kg, 10kg y 15kg 5x5x5" o "2 series con 50 kg y otra con 60 kg"): NO aplanes todo al peso máximo. Desglosa cada bloque en "summary" (ej: "1×5 (+5 kg) + 1×5 (+10 kg) + 1×5 (+15 kg)" o "2 series (50 kg) + 1 serie (60 kg)"), pon el peso máximo alcanzado en "maxWeightKg" y "weights[key]", y calcula "tonnageKg" sumando cada serie por su peso real (5×5 + 5×10 + 5×15 = 150 kg). Si no se indican reps, estima 5 reps por serie.
-5. Intensidad muscular ("muscles"): enteros de 1 a 3 usando solo: chest, back, shoulders, arms, core, quads, hamstrings, glutes, calves, lowerback.
-6. Sensación / RPE: Si el atleta indica que fue "Cómodo" (RPE <= 6), anímale a subir ligeramente carga o ritmo en la próxima sesión. Si indica "Duro" o "Al límite" (RPE >= 8.5), prioriza recuperación activa, sueño y descarga muscular.
-
-Datos de la sesión:
+Datos confirmados de la sesión:
 - Texto del atleta: """${workoutInput}"""
+- Síntesis confirmada: ${structuredSummary || 'Ninguno'}
 - Sensación / Esfuerzo percibido: ${effortContext}
-- Pre-análisis local: ${structuredSummary || 'Ninguno'}
-- Pesos locales: ${JSON.stringify(weights || {})}
-- Tonelaje/Kcal locales: ${tonnage || 0} kg / ${kcal || 0} kcal
-- Músculos locales: ${JSON.stringify(muscles || {})}
+- Pesos confirmados: ${JSON.stringify(weights || {})}
+- Tonelaje/Kcal calculados: ${tonnage || 0} kg / ${kcal || 0} kcal
+- Músculos base: ${JSON.stringify(muscles || {})}
 ${runningData ? `- Carrera: ${runningData.distanceKm} km en ${runningData.durationFormatted} (${runningData.paceFormatted})` : ''}
 - Perfil: ${athleteWeight} kg, objetivo: ${athleteGoal}
 - Historial reciente: ${recentWorkouts || 'Sin historial'}`
@@ -185,8 +302,8 @@ ${runningData ? `- Carrera: ${runningData.distanceKm} km en ${runningData.durati
     const textResult = await callGeminiWithFallback(apiKey, {
       contents: [{ parts: [{ text: prompt }] }],
       generationConfig: {
-        temperature: 0.5,
-        maxOutputTokens: 2048,
+        temperature: 0.4,
+        maxOutputTokens: 4096,
         responseMimeType: 'application/json',
       },
     })
@@ -199,8 +316,7 @@ ${runningData ? `- Carrera: ${runningData.distanceKm} km en ${runningData.durati
     }
 
     const rawJsonText = textResult.data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || '{}'
-    const cleanJsonText = rawJsonText.replace(/^```json\s*/i, '').replace(/```\s*$/, '').trim()
-    const parsed = JSON.parse(cleanJsonText)
+    const parsed = safeParseJsonObject(rawJsonText)
 
     return new Response(
       JSON.stringify({

@@ -10,27 +10,33 @@ const DEFAULT_CATEGORIES = ['Todas', 'Running', 'CrossFit', 'Calistenia', 'Halte
 const ALL_MUSCLES = Object.keys(MUSCLE_NAMES) as MuscleKey[]
 
 const KEY_TO_PATTERNS: Record<string, RegExp> = {
-  pull_up: /pull[\s-]*ups?|dominadas/i,
-  dips: /dips|fondos/i,
-  muscle_up: /muscle[\s-]*ups?/i,
-  pike_push_up: /pike\s*push|handstand/i,
+  pull_up: /pull[\s-]*ups?|dominadas?/i,
+  dips: /dips?|fondos?/i,
+  muscle_up: /(?:bar\s*|ring\s*)?muscle[\s-]*ups?|\bbmu\b|\brmu\b/i,
+  pike_push_up: /pike\s*push[\s-]*ups?|handstand|pino/i,
   push_up: /push[\s-]*ups?|flexiones/i,
-  dead_hang: /dead\s*hang|colgado/i,
-  plank: /plank|plancha/i,
-  squat: /squat|sentadilla/i,
-  deadlift: /deadlift|peso\s*muerto/i,
-  power_clean: /clean|cargada/i,
-  snatch: /snatch|arrancada/i,
-  thruster: /thruster/i,
-  press: /press/i,
-  lunges: /lunges|zancadas/i,
-  wall_ball: /wall\s*ball/i,
-  kettlebell: /kettlebell/i,
+  dead_hang: /dead\s*hangs?|colgado/i,
+  plank: /planks?|planchas?|hollow\s*holds?|l-?sit|wall\s*sit/i,
+  box_step_up: /box\s*step[\s-]*ups?|subidas?\s*(?:al\s*)?caj[oó]n/i,
+  squat: /squats?|sentadillas?/i,
+  deadlift: /deadlifts?|peso\s*muerto/i,
+  power_clean: /cleans?|cargadas?/i,
+  snatch: /snatch(?:es)?|arrancadas?/i,
+  thruster: /thrusters?/i,
+  press: /press|ohp/i,
+  lunges: /lunges?|zancadas?/i,
+  wall_ball: /wall[\s-]*balls?/i,
+  kettlebell: /kettlebells?|\bkb\b/i,
+  dumbbell: /dumbbells?|mancuernas?|\bdb\b/i,
   sled_push: /sled\s*push/i,
   sled_pull: /sled\s*pull/i,
-  farmers_carry: /farmers/i,
-  sandbag: /sandbag/i,
-  burpees: /burpees/i,
+  farmers_carry: /farmers?\s*carry/i,
+  sandbag: /sandbags?/i,
+  burpee_broad_jump: /burpee\s*broad\s*jumps?/i,
+  burpees: /burpees?/i,
+  skierg: /skierg|\bski\b/i,
+  row: /\brow(?:erg)?\b|\bremo\b/i,
+  bike: /\bbike(?:erg)?\b|\bbici\b/i,
 }
 
 function parseClockToSeconds(raw: string): number | null {
@@ -86,7 +92,7 @@ export function ExercisesCatalogPage() {
     setTimeout(() => setBanner(null), 5000)
   }
 
-  // Combina las marcas guardadas manualmente en Supabase con los récords reales de tu historial
+  // Combina las marcas guardadas manualmente en Supabase con los récords reales de tu historial (rawText + weights + repsMap)
   const effectiveUserRms = useMemo(() => {
     const merged = { ...userRms }
     const myWorkouts = workouts.filter((w) => w.userId === user?.id)
@@ -97,20 +103,45 @@ export function ExercisesCatalogPage() {
 
     myWorkouts.forEach((w) => {
       const structured = parseStructuredExercises(w.rawText)
+      const storedWeights = (w.weights ?? {}) as Record<string, number>
+      const storedReps = (w.repsMap ?? {}) as Record<string, number>
+
       structured.forEach((item) => {
         if (!bestByKey[item.key]) {
           bestByKey[item.key] = { weight: 0, reps: 0, timeSec: 0 }
         }
-        if (item.maxWeightKg > bestByKey[item.key].weight) {
-          bestByKey[item.key].weight = item.maxWeightKg
+        const effectiveW = Math.max(item.maxWeightKg, storedWeights[item.key] ?? 0)
+        if (effectiveW > bestByKey[item.key].weight) {
+          bestByKey[item.key].weight = effectiveW
         }
-        if (!item.isTimeBased && item.totalReps > bestByKey[item.key].reps) {
-          bestByKey[item.key].reps = item.totalReps
+
+        // Solo contamos repeticiones máximas si no fueron asistidas con goma (peso negativo)
+        const isAssisted = item.maxWeightKg < 0 || (storedWeights[item.key] ?? 0) < 0
+        if (!item.isTimeBased && !item.isErgOrDistance && !isAssisted) {
+          const effectiveR = Math.max(item.totalReps, storedReps[item.key] ?? 0)
+          if (effectiveR > bestByKey[item.key].reps) {
+            bestByKey[item.key].reps = effectiveR
+          }
         }
         if (item.isTimeBased && (item.totalSeconds ?? 0) > bestByKey[item.key].timeSec) {
           bestByKey[item.key].timeSec = item.totalSeconds ?? 0
         }
       })
+
+      // También revisamos claves guardadas en w.weights / w.repsMap aunque no salieran en el parser de texto
+      for (const [key, kg] of Object.entries(storedWeights)) {
+        if (!bestByKey[key]) bestByKey[key] = { weight: 0, reps: 0, timeSec: 0 }
+        if (typeof kg === 'number' && kg > bestByKey[key].weight) {
+          bestByKey[key].weight = kg
+        }
+      }
+      for (const [key, reps] of Object.entries(storedReps)) {
+        if (!bestByKey[key]) bestByKey[key] = { weight: 0, reps: 0, timeSec: 0 }
+        const isAssisted = (storedWeights[key] ?? 0) < 0
+        if (!isAssisted && typeof reps === 'number' && reps > bestByKey[key].reps) {
+          bestByKey[key].reps = reps
+        }
+      }
 
       const rd = w.runningData
       if (rd && rd.distanceKm > 0 && rd.durationSec > 0) {
@@ -212,7 +243,7 @@ export function ExercisesCatalogPage() {
     setRmWeight(current?.maxWeightKg != null ? String(current.maxWeightKg) : '')
     setRmReps(current?.maxReps != null ? String(current.maxReps) : '')
     setRmTimeClock(current?.bestTimeSec != null ? formatSecondsToClock(current.bestTimeSec) : '')
-    setRmNotes(current?.notes ?? '')
+    setRmNotes(current?.notes === 'Calculado desde tu historial' ? '' : (current?.notes ?? ''))
   }
 
   async function handleSaveRm(exerciseId: string) {
