@@ -1,9 +1,9 @@
-import { useMemo, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { useEffect, useMemo, useState } from 'react'
 import { supabase } from '@/data/supabase'
 import { useAuthStore } from '@/features/auth/useAuthStore'
 import { useWorkoutStore } from '@/features/workout-log/useWorkoutStore'
 import { useExercisesStore } from '@/features/exercises/useExercisesStore'
+import { AiSetupModal } from '@/features/ai/AiSetupModal'
 
 type Mode = 'last' | 'week' | 'month'
 
@@ -135,6 +135,42 @@ export function CoachPage() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
+  // Estado de la clave personal de Gemini del usuario (BYOK)
+  const [aiStatus, setAiStatus] = useState<'loading' | 'connected' | 'missing'>('loading')
+  const [aiModel, setAiModel] = useState<string | null>(null)
+  const [showAiModal, setShowAiModal] = useState(false)
+
+  useEffect(() => {
+    if (!user?.id) {
+      setAiStatus('missing')
+      setAiModel(null)
+      return
+    }
+
+    let cancelled = false
+    ;(async () => {
+      const { data, error: dbErr } = await supabase
+        .from('user_ai_settings')
+        .select('gemini_api_key, model')
+        .eq('user_id', user.id)
+        .maybeSingle()
+
+      if (cancelled) return
+
+      if (!dbErr && data?.gemini_api_key?.trim()) {
+        setAiStatus('connected')
+        setAiModel(data.model || 'gemini-2.5-flash')
+      } else {
+        setAiStatus('missing')
+        setAiModel(null)
+      }
+    })()
+
+    return () => {
+      cancelled = true
+    }
+  }, [user?.id])
+
   const activeMode = MODES.find((m) => m.id === mode)!
 
   const allMyWorkouts = useMemo(
@@ -172,6 +208,11 @@ export function CoachPage() {
 
   async function runAnalysis(customQuestion?: string) {
     if (!user || loading) return
+
+    if (aiStatus !== 'connected') {
+      setShowAiModal(true)
+      return
+    }
 
     const promptToSend = customQuestion?.trim() || activeMode.prompt
     const titleToShow = customQuestion?.trim()
@@ -239,13 +280,84 @@ export function CoachPage() {
           }}
         >
           <h2 style={{ margin: 0, fontSize: '1.25rem' }}>🧠 Coach IA</h2>
-          <Link
-            to="/perfil"
-            style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--accent)', textDecoration: 'none' }}
+
+          <button
+            type="button"
+            onClick={() => setShowAiModal(true)}
+            title={
+              aiStatus === 'connected'
+                ? `Usando tu clave personal de Google Gemini${aiModel ? ` (${aiModel})` : ''}`
+                : 'Pulsa para conectar tu clave gratuita de Google Gemini'
+            }
+            style={{
+              border:
+                aiStatus === 'connected'
+                  ? '1px solid rgba(34, 197, 94, 0.4)'
+                  : '1px solid rgba(245, 158, 11, 0.5)',
+              background:
+                aiStatus === 'connected'
+                  ? 'rgba(34, 197, 94, 0.14)'
+                  : aiStatus === 'missing'
+                    ? 'rgba(245, 158, 11, 0.16)'
+                    : 'var(--surface-2)',
+              color:
+                aiStatus === 'connected'
+                  ? '#15803d'
+                  : aiStatus === 'missing'
+                    ? '#b45309'
+                    : 'var(--muted)',
+              fontSize: '0.76rem',
+              fontWeight: 800,
+              padding: '6px 12px',
+              borderRadius: 99,
+              cursor: 'pointer',
+            }}
           >
-            Configurar mi clave →
-          </Link>
+            {aiStatus === 'connected' && '🟢 Tu IA conectada'}
+            {aiStatus === 'missing' && '🟠 Conectar mi IA (gratis)'}
+            {aiStatus === 'loading' && '⏳ Comprobando IA...'}
+          </button>
         </div>
+
+        {aiStatus === 'missing' && (
+          <div
+            style={{
+              marginBottom: 14,
+              padding: '10px 12px',
+              borderRadius: 10,
+              background: 'rgba(245, 158, 11, 0.10)',
+              border: '1px solid rgba(245, 158, 11, 0.35)',
+              fontSize: '0.8rem',
+              color: 'var(--text)',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: 8,
+              flexWrap: 'wrap',
+            }}
+          >
+            <span>
+              ℹ️ Conecta tu clave gratuita de Google para usar el <strong>Coach IA</strong>.
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowAiModal(true)}
+              style={{
+                background: '#b45309',
+                color: '#fff',
+                border: 'none',
+                borderRadius: 8,
+                padding: '5px 10px',
+                fontSize: '0.76rem',
+                fontWeight: 800,
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              Conectar ahora →
+            </button>
+          </div>
+        )}
 
         {/* Paso 1 */}
         <div style={{ fontSize: '0.8rem', fontWeight: 800, color: 'var(--muted)', marginBottom: 8 }}>
@@ -377,6 +489,17 @@ export function CoachPage() {
           {renderFormattedText(answer)}
         </div>
       )}
+
+      <AiSetupModal
+        open={showAiModal}
+        initialModel={aiModel}
+        onClose={() => setShowAiModal(false)}
+        onConnected={(connectedModel) => {
+          setAiStatus('connected')
+          setAiModel(connectedModel)
+          setError(null)
+        }}
+      />
     </div>
   )
 }

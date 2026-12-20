@@ -4,6 +4,7 @@ import { useAuthStore } from '@/features/auth/useAuthStore'
 import { useWorkoutStore } from './useWorkoutStore'
 import { useExercisesStore } from '@/features/exercises/useExercisesStore'
 import { useVoiceInput } from './useVoiceInput'
+import { AiSetupModal } from '@/features/ai/AiSetupModal'
 import { MUSCLE_NAMES } from '@/domain/exercises'
 import {
   computeWorkoutMetrics,
@@ -745,7 +746,6 @@ export function LogWorkoutPage() {
   const [synthesizing, setSynthesizing] = useState(false)
   const [saving, setSaving] = useState(false)
   const [toastMsg, setToastMsg] = useState<string | null>(null)
-  const [lastAiAdvice, setLastAiAdvice] = useState<string | null>(null)
   const [lastAiExercises, setLastAiExercises] = useState<StructuredExerciseItem[] | null>(null)
   const [lastSavedSession, setLastSavedSession] = useState<WorkoutSession | null>(null)
 
@@ -758,6 +758,42 @@ export function LogWorkoutPage() {
   const [progressiveSets, setProgressiveSets] = useState<Record<string, ProgressiveSetRow[]>>({})
   const [editedProgressiveKeys, setEditedProgressiveKeys] = useState<Record<string, boolean>>({})
   const [cardioPaceOrTime, setCardioPaceOrTime] = useState('')
+
+  // Estado de la clave personal de Gemini del usuario (BYOK)
+  const [aiStatus, setAiStatus] = useState<'loading' | 'connected' | 'missing'>('loading')
+  const [aiModel, setAiModel] = useState<string | null>(null)
+  const [showAiModal, setShowAiModal] = useState(false)
+
+  useEffect(() => {
+    if (!user?.id) {
+      setAiStatus('missing')
+      setAiModel(null)
+      return
+    }
+
+    let cancelled = false
+    ;(async () => {
+      const { data, error } = await supabase
+        .from('user_ai_settings')
+        .select('gemini_api_key, model')
+        .eq('user_id', user.id)
+        .maybeSingle()
+
+      if (cancelled) return
+
+      if (!error && data?.gemini_api_key?.trim()) {
+        setAiStatus('connected')
+        setAiModel(data.model || 'gemini-2.5-flash')
+      } else {
+        setAiStatus('missing')
+        setAiModel(null)
+      }
+    })()
+
+    return () => {
+      cancelled = true
+    }
+  }, [user?.id])
 
   const stopCamera = () => {
     if (streamRef.current) {
@@ -904,6 +940,22 @@ export function LogWorkoutPage() {
       lastSynthesizedTextRef.current = trimmed
       setSynthesizing(true)
 
+      if (aiStatus !== 'connected') {
+        const localSyn = buildLocalSynthesis(trimmed)
+        setSynthesisState(localSyn)
+        const missingCount =
+          localSyn.exercises.filter((d) => d.needsWeight || d.needsReps).length +
+          (localSyn.cardio.needsPaceOrTime ? 1 : 0)
+        setShowAdvancedEditor(missingCount > 0)
+        setSynthesizing(false)
+        if (scrollIntoView) {
+          requestAnimationFrame(() => {
+            synthesisCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+          })
+        }
+        return
+      }
+
       try {
         const { data, error } = await supabase.functions.invoke('analyze-workout', {
           body: {
@@ -995,7 +1047,7 @@ export function LogWorkoutPage() {
         }
       }
     },
-    []
+    [aiStatus]
   )
 
   // Disparo automático:
@@ -1023,6 +1075,12 @@ export function LogWorkoutPage() {
 
   async function handleOpenBoardCamera() {
     if (isListening) stopListening()
+
+    if (aiStatus !== 'connected') {
+      showBanner('🔑 Para leer pizarras con foto necesitas conectar tu clave gratuita de Google Gemini.')
+      setShowAiModal(true)
+      return
+    }
 
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       showBanner('⚠️ Tu navegador no permite acceso directo a la cámara (requiere HTTPS o localhost).')
@@ -1366,7 +1424,6 @@ export function LogWorkoutPage() {
     }
 
     setSaving(true)
-    setLastAiAdvice(null)
     setLastAiExercises(null)
 
     const selectedEffortObj = effortLevel
@@ -1406,87 +1463,92 @@ export function LogWorkoutPage() {
         overrideTonnage: progressiveTonnage > 0 ? progressiveTonnage : undefined,
       })
 
-      try {
-        const { data: aiData, error: aiError } = await supabase.functions.invoke('analyze-workout', {
-          body: {
-            rawText: enrichedText,
-            text: enrichedText,
-            structuredSummary,
-            recentWorkouts: recentContext,
-            weights: finalWeights,
-            tonnage: localMetrics.tonnage,
-            kcal: localMetrics.kcal,
-            modalities: localMetrics.modalities,
-            muscles: localMetrics.muscles,
-            runningData: localMetrics.runningData,
-            weightKg: profile?.weightKg ?? 75,
-            profile,
-            effortLevel: selectedEffortObj?.id ?? null,
-            effortLabel: selectedEffortObj?.label ?? null,
-            rpe: selectedEffortObj?.rpe ?? null,
-          },
-        })
+      if (aiStatus === 'connected') {
+        try {
+          const { data: aiData, error: aiError } = await supabase.functions.invoke('analyze-workout', {
+            body: {
+              rawText: enrichedText,
+              text: enrichedText,
+              structuredSummary,
+              recentWorkouts: recentContext,
+              weights: finalWeights,
+              tonnage: localMetrics.tonnage,
+              kcal: localMetrics.kcal,
+              modalities: localMetrics.modalities,
+              muscles: localMetrics.muscles,
+              runningData: localMetrics.runningData,
+              weightKg: profile?.weightKg ?? 75,
+              profile,
+              effortLevel: selectedEffortObj?.id ?? null,
+              effortLabel: selectedEffortObj?.label ?? null,
+              rpe: selectedEffortObj?.rpe ?? null,
+            },
+          })
 
-        if (!aiError && aiData && !aiData.error) {
-          aiFeedbackText =
-            typeof aiData.feedback === 'string'
-              ? aiData.feedback
-              : typeof aiData.coachFeedback === 'string'
-                ? aiData.coachFeedback
-                : typeof aiData.advice === 'string'
-                  ? aiData.advice
-                  : typeof aiData.summary === 'string'
-                    ? aiData.summary
-                    : null
+          if (!aiError && aiData && !aiData.error) {
+            aiFeedbackText =
+              typeof aiData.feedback === 'string'
+                ? aiData.feedback
+                : typeof aiData.coachFeedback === 'string'
+                  ? aiData.coachFeedback
+                  : typeof aiData.advice === 'string'
+                    ? aiData.advice
+                    : typeof aiData.summary === 'string'
+                      ? aiData.summary
+                      : null
 
-          if (Array.isArray(aiData.exercises) && aiData.exercises.length > 0) {
-            aiParsedExercises = aiData.exercises
-          }
+            if (Array.isArray(aiData.exercises) && aiData.exercises.length > 0) {
+              aiParsedExercises = aiData.exercises
+            }
 
-          if (aiData.weights && typeof aiData.weights === 'object') {
-            mergedWeights = { ...aiData.weights, ...mergedWeights }
-          }
+            if (aiData.weights && typeof aiData.weights === 'object') {
+              mergedWeights = { ...aiData.weights, ...mergedWeights }
+            }
 
-          if (aiData.repsMap && typeof aiData.repsMap === 'object') {
-            mergedRepsMap = { ...aiData.repsMap, ...mergedRepsMap }
-          }
+            if (aiData.repsMap && typeof aiData.repsMap === 'object') {
+              mergedRepsMap = { ...aiData.repsMap, ...mergedRepsMap }
+            }
 
-          if (typeof aiData.kcal === 'number') {
-            const aiTonnage = typeof aiData.tonnage === 'number' ? aiData.tonnage : 0
-            const bestTonnage = Math.max(progressiveTonnage, localMetrics.tonnage || 0, aiTonnage)
-            const bestKcal = Math.max(aiData.kcal, localMetrics.kcal)
+            if (typeof aiData.kcal === 'number') {
+              const aiTonnage = typeof aiData.tonnage === 'number' ? aiData.tonnage : 0
+              const bestTonnage = Math.max(progressiveTonnage, localMetrics.tonnage || 0, aiTonnage)
+              const bestKcal = Math.max(aiData.kcal, localMetrics.kcal)
 
-            metrics = {
-              ...localMetrics,
-              kcal: bestKcal,
-              tonnage: bestTonnage,
-              burgers: +(bestKcal / 500).toFixed(2),
-              beers: +(bestKcal / 150).toFixed(2),
-              muscles: Object.keys(aiData.muscles || {}).length > 0 ? aiData.muscles : localMetrics.muscles,
-              weights: mergedWeights,
-              repsMap: mergedRepsMap,
+              metrics = {
+                ...localMetrics,
+                kcal: bestKcal,
+                tonnage: bestTonnage,
+                burgers: +(bestKcal / 500).toFixed(2),
+                beers: +(bestKcal / 150).toFixed(2),
+                muscles: Object.keys(aiData.muscles || {}).length > 0 ? aiData.muscles : localMetrics.muscles,
+                weights: mergedWeights,
+                repsMap: mergedRepsMap,
+              }
+            } else {
+              metrics = {
+                ...localMetrics,
+                weights: mergedWeights,
+                repsMap: mergedRepsMap,
+              }
             }
           } else {
-            metrics = {
-              ...localMetrics,
-              weights: mergedWeights,
-              repsMap: mergedRepsMap,
-            }
+            const rawErr = String(aiData?.error || aiError?.message || 'Sin respuesta')
+            console.error('[analyze-workout] Fallback local por:', rawErr)
+            const isOverloaded = /high demand|overloaded|429|503|quota/i.test(rawErr)
+            aiFallbackNotice = isOverloaded
+              ? 'ℹ️ IA saturada: calculado con el motor local.'
+              : `ℹ️ IA falló (${rawErr.slice(0, 70)}): motor local.`
+            metrics = localMetrics
           }
-        } else {
-          const rawErr = String(aiData?.error || aiError?.message || 'Sin respuesta')
-          console.error('[analyze-workout] Fallback local por:', rawErr)
-          const isOverloaded = /high demand|overloaded|429|503|quota/i.test(rawErr)
-          aiFallbackNotice = isOverloaded
-            ? 'ℹ️ IA saturada: calculado con el motor local.'
-            : `ℹ️ IA falló (${rawErr.slice(0, 70)}): motor local.`
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Error de red'
+          console.error('[analyze-workout] Excepción:', err)
+          aiFallbackNotice = `ℹ️ Sin conexión con IA (${msg.slice(0, 50)}): motor local.`
           metrics = localMetrics
         }
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Error de red'
-        console.error('[analyze-workout] Excepción:', err)
-        aiFallbackNotice = `ℹ️ Sin conexión con IA (${msg.slice(0, 50)}): motor local.`
+      } else {
         metrics = localMetrics
+        aiFallbackNotice = '⚙️ Calculado con motor local (conecta tu IA para feedback avanzado).'
       }
 
       if (metrics && (metrics.tonnage || 0) <= 0) {
@@ -1550,7 +1612,6 @@ export function LogWorkoutPage() {
       }
 
       setLastSavedSession(savedWithEffort)
-      setLastAiAdvice(coachAdvice.text)
 
       let syncedCatalogRms: string[] = []
       let syncedRunningPrs: string[] = []
@@ -1623,7 +1684,6 @@ export function LogWorkoutPage() {
       await deleteWorkout(id)
       if (lastSavedSession?.id === id) {
         setLastSavedSession(null)
-        setLastAiAdvice(null)
         setLastAiExercises(null)
       }
       showBanner('🗑️ Entrenamiento eliminado')
@@ -1658,7 +1718,7 @@ export function LogWorkoutPage() {
   const activeCoachFeedback = displayedWorkout
     ? buildCoachFeedback(
         displayedWorkout,
-        displayedWorkout.id === lastSavedSession?.id ? lastAiAdvice : null,
+        null,
         displayedEffortOption
           ? { effortLevel: displayedEffortOption.id, rpe: displayedEffortOption.rpe }
           : null
@@ -1880,10 +1940,95 @@ export function LogWorkoutPage() {
       <div className="grid-2">
         {/* COLUMNA IZQUIERDA: ENTRADA + SÍNTESIS AUTOMÁTICA Y CONFIRMACIÓN OK */}
         <div className="card">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
-            <h2>🏋️ Nuevo Entrenamiento</h2>
-            <span className="brand-pill">IA · SÍNTESIS Y CÁLCULO</span>
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: 8,
+              marginBottom: 12,
+            }}
+          >
+            <h2 style={{ margin: 0 }}>🏋️ Nuevo Entrenamiento</h2>
+
+            <button
+              type="button"
+              onClick={() => setShowAiModal(true)}
+              title={
+                aiStatus === 'connected'
+                  ? `Usando tu clave personal de Google Gemini${aiModel ? ` (${aiModel})` : ''}`
+                  : 'Pulsa para conectar tu clave gratuita de Google Gemini'
+              }
+              style={{
+                border:
+                  aiStatus === 'connected'
+                    ? '1px solid rgba(34, 197, 94, 0.4)'
+                    : '1px solid rgba(245, 158, 11, 0.5)',
+                background:
+                  aiStatus === 'connected'
+                    ? 'rgba(34, 197, 94, 0.14)'
+                    : aiStatus === 'missing'
+                      ? 'rgba(245, 158, 11, 0.16)'
+                      : 'var(--surface-2)',
+                color:
+                  aiStatus === 'connected'
+                    ? '#15803d'
+                    : aiStatus === 'missing'
+                      ? '#b45309'
+                      : 'var(--muted)',
+                fontSize: '0.76rem',
+                fontWeight: 800,
+                padding: '6px 12px',
+                borderRadius: 99,
+                cursor: 'pointer',
+              }}
+            >
+              {aiStatus === 'connected' && '🟢 Tu IA conectada'}
+              {aiStatus === 'missing' && '🟠 Conectar mi IA (gratis)'}
+              {aiStatus === 'loading' && '⏳ Comprobando IA...'}
+            </button>
           </div>
+
+          {aiStatus === 'missing' && (
+            <div
+              style={{
+                marginBottom: 14,
+                padding: '10px 12px',
+                borderRadius: 10,
+                background: 'rgba(245, 158, 11, 0.10)',
+                border: '1px solid rgba(245, 158, 11, 0.35)',
+                fontSize: '0.8rem',
+                color: 'var(--text)',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: 8,
+                flexWrap: 'wrap',
+              }}
+            >
+              <span>
+                ℹ️ Estás usando el <strong>motor local</strong>. Conecta tu clave gratuita de Google para activar la síntesis IA, foto de pizarra y feedback avanzado.
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowAiModal(true)}
+                style={{
+                  background: '#b45309',
+                  color: '#fff',
+                  border: 'none',
+                  borderRadius: 8,
+                  padding: '5px 10px',
+                  fontSize: '0.76rem',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                Conectar ahora →
+              </button>
+            </div>
+          )}
 
           <label>Fecha de la sesión</label>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 14, flexWrap: 'wrap' }}>
@@ -2884,6 +3029,17 @@ export function LogWorkoutPage() {
           )}
         </div>
       </div>
+
+      <AiSetupModal
+        open={showAiModal}
+        initialModel={aiModel}
+        onClose={() => setShowAiModal(false)}
+        onConnected={(connectedModel) => {
+          setAiStatus('connected')
+          setAiModel(connectedModel)
+          showBanner('✅ ¡Tu IA de Google Gemini ya está conectada y lista para usar!')
+        }}
+      />
     </div>
   )
 }

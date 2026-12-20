@@ -1,5 +1,6 @@
 ﻿// @ts-nocheck
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts'
+import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -30,8 +31,16 @@ async function discoverFallbackModels(apiKey: string): Promise<string[]> {
   }
 }
 
-async function callGeminiWithFallback(apiKey: string, payload: Record<string, unknown>) {
-  const primaryModels = ['gemini-3-flash-preview', 'gemini-3.1-flash-lite-preview']
+async function callGeminiWithFallback(
+  apiKey: string,
+  payload: Record<string, unknown>,
+  preferredModel?: string | null
+) {
+  const defaultModels = ['gemini-3-flash-preview', 'gemini-3.1-flash-lite-preview']
+  const primaryModels = preferredModel
+    ? [preferredModel, ...defaultModels.filter((m) => m !== preferredModel)]
+    : defaultModels
+
   const tried = new Set<string>()
   const errors: string[] = []
 
@@ -101,10 +110,50 @@ serve(async (req) => {
   }
 
   try {
-    const apiKey = Deno.env.get('GEMINI_API_KEY')
-    if (!apiKey) {
+    // 1. Verificar usuario autenticado usando su JWT
+    const authHeader = req.headers.get('Authorization')
+    if (!authHeader) {
       return new Response(
-        JSON.stringify({ error: 'GEMINI_API_KEY no configurada en Supabase Secrets' }),
+        JSON.stringify({ error: 'NO_AUTH', message: 'Sesión no autenticada.' }),
+        { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+    }
+
+    const supabaseUrl = Deno.env.get('SUPABASE_URL') ?? ''
+    const supabaseAnonKey = Deno.env.get('SUPABASE_ANON_KEY') ?? ''
+
+    const supabaseClient = createClient(supabaseUrl, supabaseAnonKey, {
+      global: { headers: { Authorization: authHeader } },
+    })
+
+    const {
+      data: { user },
+      error: userError,
+    } = await supabaseClient.auth.getUser()
+
+    if (userError || !user) {
+      return new Response(
+        JSON.stringify({ error: 'NO_AUTH', message: 'Usuario no válido.' }),
+        { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      )
+    }
+
+    // 2. Obtener la clave personal del usuario desde public.user_ai_settings
+    const { data: settings, error: settingsError } = await supabaseClient
+      .from('user_ai_settings')
+      .select('gemini_api_key, model')
+      .eq('user_id', user.id)
+      .maybeSingle()
+
+    const apiKey = settings?.gemini_api_key?.trim()
+    const userModel = settings?.model?.trim() || null
+
+    if (settingsError || !apiKey) {
+      return new Response(
+        JSON.stringify({
+          error: 'NO_USER_API_KEY',
+          message: 'No tienes una clave personal de Google Gemini configurada en tu Perfil.',
+        }),
         { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       )
     }
@@ -130,13 +179,17 @@ Reglas:
 3. Ignora nombres de alumnos, tiempos individuales o dibujos.
 4. Devuelve ÚNICAMENTE el texto transcrito del entrenamiento, sin saludos ni markdown.`
 
-      const visionResult = await callGeminiWithFallback(apiKey, {
-        contents: [{ parts: [{ text: ocrPrompt }, { inlineData: { mimeType, data: imageBase64 } }] }],
-        generationConfig: {
-          temperature: 0.2,
-          maxOutputTokens: 2048,
+      const visionResult = await callGeminiWithFallback(
+        apiKey,
+        {
+          contents: [{ parts: [{ text: ocrPrompt }, { inlineData: { mimeType, data: imageBase64 } }] }],
+          generationConfig: {
+            temperature: 0.2,
+            maxOutputTokens: 2048,
+          },
         },
-      })
+        userModel
+      )
 
       if (!visionResult.ok) {
         return new Response(
@@ -203,14 +256,18 @@ Reglas críticas:
 Texto del entrenamiento:
 """${workoutInput}"""`
 
-      const synthResult = await callGeminiWithFallback(apiKey, {
-        contents: [{ parts: [{ text: synthPrompt }] }],
-        generationConfig: {
-          temperature: 0.1,
-          maxOutputTokens: 4096,
-          responseMimeType: 'application/json',
+      const synthResult = await callGeminiWithFallback(
+        apiKey,
+        {
+          contents: [{ parts: [{ text: synthPrompt }] }],
+          generationConfig: {
+            temperature: 0.1,
+            maxOutputTokens: 4096,
+            responseMimeType: 'application/json',
+          },
         },
-      })
+        userModel
+      )
 
       if (!synthResult.ok) {
         return new Response(
@@ -299,14 +356,18 @@ ${runningData ? `- Carrera: ${runningData.distanceKm} km en ${runningData.durati
 - Perfil: ${athleteWeight} kg, objetivo: ${athleteGoal}
 - Historial reciente: ${recentWorkouts || 'Sin historial'}`
 
-    const textResult = await callGeminiWithFallback(apiKey, {
-      contents: [{ parts: [{ text: prompt }] }],
-      generationConfig: {
-        temperature: 0.4,
-        maxOutputTokens: 4096,
-        responseMimeType: 'application/json',
+    const textResult = await callGeminiWithFallback(
+      apiKey,
+      {
+        contents: [{ parts: [{ text: prompt }] }],
+        generationConfig: {
+          temperature: 0.4,
+          maxOutputTokens: 4096,
+          responseMimeType: 'application/json',
+        },
       },
-    })
+      userModel
+    )
 
     if (!textResult.ok) {
       return new Response(
