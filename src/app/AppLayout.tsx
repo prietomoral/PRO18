@@ -9,6 +9,7 @@ import { Footer } from '@/components/layout/Footer'
 const NAV_ITEMS = [
   { to: '/registrar', icon: '⚡', label: 'Entrenar' },
   { to: '/historial', icon: '📋', label: 'Historial' },
+  { to: '/coach', icon: '🧠', label: 'Coach IA' },
   { to: '/ejercicios', icon: '📚', label: 'Ejercicios' },
   { to: '/analiticas', icon: '📊', label: 'Analíticas' },
   { to: '/retos', icon: '🏆', label: 'Retos' },

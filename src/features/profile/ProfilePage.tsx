@@ -2,6 +2,7 @@ import { useAuthStore } from '@/features/auth/useAuthStore'
 import { getProfileMetabolicFactor } from '@/domain/workoutCalculator'
 import { ProfileForm } from './ProfileForm'
 import { PrivacySettingsCard } from './PrivacySettingsCard'
+import { GeminiSettingsCard } from './GeminiSettingsCard'
 import { ChangePasswordCard } from './ChangePasswordCard'
 
 export function ProfilePage() {
@@ -40,6 +41,8 @@ export function ProfilePage() {
 
       {/* CONTROL DE PRIVACIDAD EN GRUPOS */}
       <PrivacySettingsCard />
+
+      <GeminiSettingsCard />
 
       {/* CAMBIO DE CONTRASEÑA Y RECUPERACIÓN */}
       <ChangePasswordCard />

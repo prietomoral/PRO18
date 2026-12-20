@@ -10,6 +10,7 @@ import { HistoryPage } from '@/features/history/HistoryPage'
 import { AnalyticsPage } from '@/features/analytics/AnalyticsPage'
 import { ChallengesPage } from '@/features/challenges/ChallengesPage'
 import { FriendsPage } from '@/features/friends/FriendsPage'
+import { CoachPage } from '@/features/coach/CoachPage'
 
 export const router = createBrowserRouter([
   { path: '/login', element: <AuthPage /> },
@@ -28,6 +29,7 @@ export const router = createBrowserRouter([
           { path: 'analiticas', element: <AnalyticsPage /> },
           { path: 'retos', element: <ChallengesPage /> },
           { path: 'companeros', element: <FriendsPage /> },
+          { path: 'coach', element: <CoachPage /> },
           { path: 'perfil', element: <ProfilePage /> },
         ],
       },
