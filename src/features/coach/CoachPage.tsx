@@ -134,6 +134,8 @@ export function CoachPage() {
   const [answerTitle, setAnswerTitle] = useState<string>('')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [canSwitchModel, setCanSwitchModel] = useState(false)
+  const [lastCustomQuestion, setLastCustomQuestion] = useState<string | undefined>(undefined)
 
   // Estado de la clave personal de Gemini del usuario (BYOK)
   const [aiStatus, setAiStatus] = useState<'loading' | 'connected' | 'missing'>('loading')
@@ -159,7 +161,7 @@ export function CoachPage() {
 
       if (!dbErr && data?.gemini_api_key?.trim()) {
         setAiStatus('connected')
-        setAiModel(data.model || 'gemini-2.5-flash')
+        setAiModel(data.model || 'gemini-3.8-flash')
       } else {
         setAiStatus('missing')
         setAiModel(null)
@@ -214,12 +216,15 @@ export function CoachPage() {
       return
     }
 
-    const promptToSend = customQuestion?.trim() || activeMode.prompt
-    const titleToShow = customQuestion?.trim()
-      ? `Pregunta: "${customQuestion.trim()}"`
+    const trimmedCustom = customQuestion?.trim() || undefined
+    const promptToSend = trimmedCustom || activeMode.prompt
+    const titleToShow = trimmedCustom
+      ? `Pregunta: "${trimmedCustom}"`
       : `${activeMode.icon} Análisis: ${activeMode.title}`
 
+    setLastCustomQuestion(trimmedCustom)
     setError(null)
+    setCanSwitchModel(false)
     setLoading(true)
     setAnswerTitle(titleToShow)
     setAnswer(null)
@@ -257,9 +262,25 @@ export function CoachPage() {
       if (data?.error) throw new Error(data.error)
 
       setAnswer(data?.answer ?? 'No se pudo generar el análisis.')
-      if (customQuestion) setQuestion('')
+      if (trimmedCustom) setQuestion('')
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Error al consultar el Coach.')
+      const rawMsg = err instanceof Error ? err.message : 'Error al consultar el Coach.'
+      const isOverloaded = /high demand|overloaded|429|503|quota|rate limit|temporar/i.test(rawMsg)
+      const isDeprecated = /no longer available|deprecated|not found|update your code/i.test(rawMsg)
+
+      if (isOverloaded) {
+        setError(
+          `El modelo actual (${aiModel || 'gemini-3.8-flash'}) está saturado en este momento por alta demanda. Es un pico temporal: puedes reintentarlo en unos minutos o cambiar a otro modelo.`
+        )
+        setCanSwitchModel(true)
+      } else if (isDeprecated) {
+        setError(
+          `El modelo seleccionado (${aiModel || 'desconocido'}) ya no está disponible para tu cuenta de Google. Cambia a un modelo más reciente (como Gemini 3.8 Flash).`
+        )
+        setCanSwitchModel(true)
+      } else {
+        setError(rawMsg)
+      }
     } finally {
       setLoading(false)
     }
@@ -460,9 +481,54 @@ export function CoachPage() {
             background: 'rgba(239, 68, 68, 0.12)',
             border: '1px solid rgba(239, 68, 68, 0.35)',
             color: '#dc2626',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: 12,
+            flexWrap: 'wrap',
           }}
         >
-          {error}
+          <span style={{ flex: 1, minWidth: 220 }}>{error}</span>
+
+          {canSwitchModel && (
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                onClick={() => void runAnalysis(lastCustomQuestion)}
+                disabled={loading}
+                style={{
+                  background: 'var(--surface)',
+                  color: '#dc2626',
+                  border: '1px solid rgba(239, 68, 68, 0.45)',
+                  borderRadius: 8,
+                  padding: '6px 12px',
+                  fontSize: '0.78rem',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                Reintentar
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowAiModal(true)}
+                style={{
+                  background: '#dc2626',
+                  color: '#fff',
+                  border: 'none',
+                  borderRadius: 8,
+                  padding: '6px 12px',
+                  fontSize: '0.78rem',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                Cambiar modelo →
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -493,11 +559,13 @@ export function CoachPage() {
       <AiSetupModal
         open={showAiModal}
         initialModel={aiModel}
+        isConnected={aiStatus === 'connected'}
         onClose={() => setShowAiModal(false)}
         onConnected={(connectedModel) => {
           setAiStatus('connected')
           setAiModel(connectedModel)
           setError(null)
+          setCanSwitchModel(false)
         }}
       />
     </div>

@@ -46,7 +46,7 @@ Deno.serve(async (req) => {
       return json({ error: 'Falta la pregunta.' }, 400)
     }
 
-    const model = settings.model || 'gemini-2.5-flash'
+   const model = settings.model || 'gemini-3.8-flash'
     const apiKey = settings.gemini_api_key
 
     const geminiRes = await fetch(

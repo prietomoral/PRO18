@@ -3033,6 +3033,7 @@ export function LogWorkoutPage() {
       <AiSetupModal
         open={showAiModal}
         initialModel={aiModel}
+        isConnected={aiStatus === 'connected'}
         onClose={() => setShowAiModal(false)}
         onConnected={(connectedModel) => {
           setAiStatus('connected')
