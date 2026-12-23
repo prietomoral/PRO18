@@ -217,14 +217,14 @@ Reglas:
         )
       }
 
-      const synthPrompt = `Eres un analizador experto de entrenamientos (CrossFit, Calistenia, Halterofilia, HYROX, Running).
+      const synthPrompt = `Eres un analizador experto de entrenamientos (CrossFit, Calistenia, Halterofilia, HYROX, Fuerza, Running).
 Analiza el texto completo de forma semántica (no por palabras sueltas) y devuelve ÚNICAMENTE un JSON válido con esta estructura:
 
 {
   "exercises": [
     {
-      "key": "pull_up | dips | muscle_up | pike_push_up | push_up | dead_hang | plank | box_step_up | squat | deadlift | power_clean | snatch | thruster | press | lunges | wall_ball | kettlebell | dumbbell | sled_push | sled_pull | farmers_carry | sandbag | burpee_broad_jump | burpees | skierg | row | bike | run",
-      "name": "Nombre normalizado en español (ej: Bar / Ring Muscle-Up (con goma))",
+      "key": "Usa una de estas claves si encaja: pull_up | dips | muscle_up | pike_push_up | push_up | dead_hang | plank | box_step_up | squat | deadlift | power_clean | snatch | thruster | press | lunges | wall_ball | kettlebell | dumbbell | sled_push | sled_pull | farmers_carry | sandbag | burpee_broad_jump | burpees | skierg | row | bike | run | reverse_hyper. Si es otro ejercicio distinto, inventa una clave en snake_case (ej: hip_thrust, leg_curl).",
+      "name": "Nombre normalizado en español (ej: Bar Muscle-Up con goma, Reverse Hyper / Hiperextensión inversa)",
       "modality": "W | G | M | R",
       "sets": 4,
       "repsPerSet": 10,
@@ -246,12 +246,18 @@ Analiza el texto completo de forma semántica (no por palabras sueltas) y devuel
 }
 
 Reglas críticas:
-1. Rondas repetidas: Si dice "4 rondas y diez repeticiones de X" o "4 rondas: 10 X + 10 Y", multiplica rondas × repeticiones (4 × 10 = 40 totalReps).
-2. Goma / asistencia: "con goma de 35 kg" -> weightKg negativo (-35), isBodyweightLoad = true, needsWeight = false.
-3. Lastre: "lastre de 5 kg" -> weightKg positivo (5), isBodyweightLoad = true, needsWeight = false.
-4. Pesos variables por serie ("3 series con 35 kg, 35 kg, 25 kg (3x3x3)" o "70 kg, 80 kg, 85 kg, 85 kg (8x8x8x8)"): pon el peso máximo en weightKg (o el de mayor asistencia si es negativo), suma todas las repeticiones en totalReps (ej. 9 o 32), detalla cada serie en "summary" (ej. "1×8 (70 kg) + 1×8 (80 kg) + 2×8 (85 kg)") y pon needsWeight = false.
-5. Cuándo marcar "needsWeight": true -> SOLO cuando sea un ejercicio que normalmente lleva carga externa (squat, deadlift, clean, snatch, thruster, press, wall_ball, kettlebell, dumbbell, sled, farmers_carry, sandbag) y el usuario NO haya puesto ningún peso en el texto. En gimnásticos sin mención de lastre/goma (dominadas, fondos, flexiones, burpees), weightKg = 0 y needsWeight = false.
-6. Cuándo marcar "needsReps": true -> SOLO cuando el usuario escribió un ejercicio sin indicar cuántas repeticiones o series hizo (ej. "zancada una serie con 22,5 kg" sin reps -> totalReps: 10 estimado, needsReps: true).
+1. NO omitas NINGÚN ejercicio mencionado por el usuario, aunque tenga faltas de ortografía o esté en spanglish (ej: "reverse hype" = Reverse Hyper / Hiperextensión inversa, key: "reverse_hyper", modality: "W").
+2. Rondas y series en cualquier orden:
+   - Si dice "4 rondas y diez repeticiones de X" o "4 rondas: 10 X + 10 Y", multiplica rondas × repeticiones (4 × 10 = 40 totalReps).
+   - Si dice "1 Bar Muscle-Up con goma 3 series con 35 kg", el número de series es 3 y las reps por serie son 1 -> totalReps = 3 (3×1).
+   - Si dice "3 series de 8x10x12", suma las reps: 8 + 10 + 12 = 30 totalReps.
+3. Goma / asistencia y erratas de unidad:
+   - "con goma de 35 kg" -> weightKg negativo (-35), isBodyweightLoad = true, needsWeight = false.
+   - Si dice "35 g" junto a goma o lastre en un ejercicio de fuerza/gimnásticos, interprétalo como 35 kg.
+4. Lastre: "lastre de 5 kg" -> weightKg positivo (5), isBodyweightLoad = true, needsWeight = false.
+5. Pesos variables por serie ("3 series con 35 kg, 35 kg, 25 kg (3x3x3)" o "70 kg, 80 kg, 85 kg, 85 kg (8x8x8x8)"): pon el peso máximo en weightKg (o el de mayor asistencia si es negativo), suma todas las repeticiones en totalReps, detalla cada serie en "summary" y pon needsWeight = false.
+6. Cuándo marcar "needsWeight": true -> SOLO cuando sea un ejercicio que normalmente lleva carga externa (squat, deadlift, clean, snatch, thruster, press, wall_ball, kettlebell, dumbbell, sled, farmers_carry, sandbag) y el usuario NO haya puesto ningún peso en el texto. En gimnásticos sin mención de lastre/goma (dominadas, fondos, flexiones, burpees), weightKg = 0 y needsWeight = false.
+7. Cuándo marcar "needsReps": true -> SOLO cuando el usuario escribió un ejercicio sin indicar cuántas repeticiones o series hizo.
 
 Texto del entrenamiento:
 """${workoutInput}"""`
@@ -327,7 +333,7 @@ Analiza la sesión ya confirmada por el atleta y devuelve ÚNICAMENTE un objeto 
 {
   "exercises": [
     {
-      "key": "pull_up | dips | muscle_up | pike_push_up | push_up | dead_hang | plank | box_step_up | squat | deadlift | power_clean | snatch | thruster | press | lunges | wall_ball | kettlebell | dumbbell | sled_push | sled_pull | farmers_carry | sandbag | burpee_broad_jump | burpees | skierg | row | bike",
+      "key": "pull_up | dips | muscle_up | pike_push_up | push_up | dead_hang | plank | box_step_up | squat | deadlift | power_clean | snatch | thruster | press | lunges | wall_ball | kettlebell | dumbbell | sled_push | sled_pull | farmers_carry | sandbag | burpee_broad_jump | burpees | skierg | row | bike | reverse_hyper | u otro snake_case si no está en la lista",
       "name": "Nombre limpio en español",
       "modality": "W | G | M | R",
       "summary": "Resumen claro",
@@ -344,6 +350,11 @@ Analiza la sesión ya confirmada por el atleta y devuelve ÚNICAMENTE un objeto 
   "muscles": { "back": 3, "chest": 2, "shoulders": 3, "arms": 2, "quads": 3, "hamstrings": 3, "glutes": 3, "core": 2, "calves": 1 },
   "feedback": "Feedback de entrenador cercano, motivador y específico en español (90-130 palabras)."
 }
+
+Reglas:
+- NO omitas ningún ejercicio mencionado (ej: "reverse hype" = Reverse Hyper / Hiperextensión inversa).
+- Si dice "1 [ejercicio] ... 3 series", multiplica 3 × 1 = 3 totalReps.
+- Si dice "35 g" junto a goma/lastre, interprétalo como 35 kg.
 
 Datos confirmados de la sesión:
 - Texto del atleta: """${workoutInput}"""
