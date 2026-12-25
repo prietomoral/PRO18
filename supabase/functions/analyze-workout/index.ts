@@ -92,13 +92,22 @@ function safeParseJsonObject(rawText: string): Record<string, unknown> {
     .replace(/```\s*$/, '')
     .trim()
 
+  const tryParse = (str: string) => {
+    const fixed = str
+      // Quita comas finales antes de } o ]
+      .replace(/,\s*([}\]])/g, '$1')
+      // Arregla el típico 45"" o 45" dentro de valores JSON
+      .replace(/(\d+)\s*""/g, '$1 s"')
+    return JSON.parse(fixed)
+  }
+
   try {
-    return JSON.parse(cleaned)
+    return tryParse(cleaned)
   } catch {
     const firstBrace = cleaned.indexOf('{')
     const lastBrace = cleaned.lastIndexOf('}')
     if (firstBrace !== -1 && lastBrace > firstBrace) {
-      return JSON.parse(cleaned.slice(firstBrace, lastBrace + 1))
+      return tryParse(cleaned.slice(firstBrace, lastBrace + 1))
     }
     throw new Error(`JSON inválido recibido de Gemini: ${cleaned.slice(0, 120)}`)
   }
@@ -248,16 +257,17 @@ Analiza el texto completo de forma semántica (no por palabras sueltas) y devuel
 Reglas críticas:
 1. NO omitas NINGÚN ejercicio mencionado por el usuario, aunque tenga faltas de ortografía o esté en spanglish (ej: "reverse hype" = Reverse Hyper / Hiperextensión inversa, key: "reverse_hyper", modality: "W").
 2. Rondas y series en cualquier orden:
-   - Si dice "4 rondas y diez repeticiones de X" o "4 rondas: 10 X + 10 Y", multiplica rondas × repeticiones (4 × 10 = 40 totalReps).
-   - Si dice "1 Bar Muscle-Up con goma 3 series con 35 kg", el número de series es 3 y las reps por serie son 1 -> totalReps = 3 (3×1).
-   - Si dice "3 series de 8x10x12", suma las reps: 8 + 10 + 12 = 30 totalReps.
+  - Si dice "4 rondas y diez repeticiones de X" o "4 rondas: 10 X + 10 Y", multiplica rondas × repeticiones (4 × 10 = 40 totalReps).
+  - Si dice "1 Bar Muscle-Up con goma 3 series con 35 kg", el número de series es 3 y las reps por serie son 1 -> totalReps = 3 (3×1).
+  - Si dice "3 series de 8x10x12", suma las reps: 8 + 10 + 12 = 30 totalReps.
 3. Goma / asistencia y erratas de unidad:
-   - "con goma de 35 kg" -> weightKg negativo (-35), isBodyweightLoad = true, needsWeight = false.
-   - Si dice "35 g" junto a goma o lastre en un ejercicio de fuerza/gimnásticos, interprétalo como 35 kg.
+  - "con goma de 35 kg" -> weightKg negativo (-35), isBodyweightLoad = true, needsWeight = false.
+  - Si dice "35 g" junto a goma o lastre en un ejercicio de fuerza/gimnásticos, interprétalo como 35 kg.
 4. Lastre: "lastre de 5 kg" -> weightKg positivo (5), isBodyweightLoad = true, needsWeight = false.
 5. Pesos variables por serie ("3 series con 35 kg, 35 kg, 25 kg (3x3x3)" o "70 kg, 80 kg, 85 kg, 85 kg (8x8x8x8)"): pon el peso máximo en weightKg (o el de mayor asistencia si es negativo), suma todas las repeticiones en totalReps, detalla cada serie en "summary" y pon needsWeight = false.
 6. Cuándo marcar "needsWeight": true -> SOLO cuando sea un ejercicio que normalmente lleva carga externa (squat, deadlift, clean, snatch, thruster, press, wall_ball, kettlebell, dumbbell, sled, farmers_carry, sandbag) y el usuario NO haya puesto ningún peso en el texto. En gimnásticos sin mención de lastre/goma (dominadas, fondos, flexiones, burpees), weightKg = 0 y needsWeight = false.
 7. Cuándo marcar "needsReps": true -> SOLO cuando el usuario escribió un ejercicio sin indicar cuántas repeticiones o series hizo.
+8. NO uses comillas dobles (") ni para representar segundos ni para destacar texto dentro de name, summary, notes o feedback. Para segundos escribe siempre "s" o "seg" (ej: "2×45 s", "90 s totales").
 
 Texto del entrenamiento:
 """${workoutInput}"""`
@@ -355,6 +365,7 @@ Reglas:
 - NO omitas ningún ejercicio mencionado (ej: "reverse hype" = Reverse Hyper / Hiperextensión inversa).
 - Si dice "1 [ejercicio] ... 3 series", multiplica 3 × 1 = 3 totalReps.
 - Si dice "35 g" junto a goma/lastre, interprétalo como 35 kg.
+- NO uses comillas dobles (") ni para representar segundos ni para destacar texto dentro de name, summary, notes o feedback. Para segundos escribe siempre "s" o "seg" (ej: "2×45 s", "90 s totales").
 
 Datos confirmados de la sesión:
 - Texto del atleta: """${workoutInput}"""
