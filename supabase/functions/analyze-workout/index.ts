@@ -98,6 +98,8 @@ function safeParseJsonObject(rawText: string): Record<string, unknown> {
       .replace(/,\s*([}\]])/g, '$1')
       // Arregla el típico 45"" o 45" dentro de valores JSON
       .replace(/(\d+)\s*""/g, '$1 s"')
+      // Escapa saltos de línea crudos dentro de strings JSON
+      .replace(/\r?\n/g, '\\n')
     return JSON.parse(fixed)
   }
 
@@ -107,7 +109,17 @@ function safeParseJsonObject(rawText: string): Record<string, unknown> {
     const firstBrace = cleaned.indexOf('{')
     const lastBrace = cleaned.lastIndexOf('}')
     if (firstBrace !== -1 && lastBrace > firstBrace) {
-      return tryParse(cleaned.slice(firstBrace, lastBrace + 1))
+      const slice = cleaned.slice(firstBrace, lastBrace + 1)
+      try {
+        return tryParse(slice)
+      } catch {
+        // Fallback extra: si solo falla una comilla suelta dentro de "feedback"
+        const sanitizedFeedback = slice.replace(
+          /("feedback"\s*:\s*")([\s\S]*?)("\s*})/,
+          (_m, p1, p2, p3) => `${p1}${String(p2).replace(/"/g, "'")}${p3}`
+        )
+        return tryParse(sanitizedFeedback)
+      }
     }
     throw new Error(`JSON inválido recibido de Gemini: ${cleaned.slice(0, 120)}`)
   }
@@ -366,6 +378,7 @@ Reglas:
 - Si dice "1 [ejercicio] ... 3 series", multiplica 3 × 1 = 3 totalReps.
 - Si dice "35 g" junto a goma/lastre, interprétalo como 35 kg.
 - NO uses comillas dobles (") ni para representar segundos ni para destacar texto dentro de name, summary, notes o feedback. Para segundos escribe siempre "s" o "seg" (ej: "2×45 s", "90 s totales").
+- El campo "feedback" debe ser un único párrafo en una sola línea (sin saltos de línea ni comillas dobles).
 
 Datos confirmados de la sesión:
 - Texto del atleta: """${workoutInput}"""
@@ -383,7 +396,7 @@ ${runningData ? `- Carrera: ${runningData.distanceKm} km en ${runningData.durati
       {
         contents: [{ parts: [{ text: prompt }] }],
         generationConfig: {
-          temperature: 0.4,
+          temperature: 0.2,
           maxOutputTokens: 4096,
           responseMimeType: 'application/json',
         },
